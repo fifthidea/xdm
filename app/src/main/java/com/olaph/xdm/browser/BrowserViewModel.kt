@@ -52,6 +52,9 @@ import com.olaph.xdm.data.DownloadEntity
 import com.olaph.xdm.data.HistoryEntity
 import com.olaph.xdm.engine.DownloadHeaders
 import com.olaph.xdm.engine.FilenameUtils
+import com.olaph.xdm.engine.M3u8
+import com.olaph.xdm.engine.MasterPlaylist
+import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.ProbeResult
 import com.olaph.xdm.engine.UrlInput
 import com.olaph.xdm.engine.UrlUtils
@@ -512,6 +515,41 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         publishMedia(tab, pulse = false)
     }
 
+    /** An in-memory `#EXTM3U` playlist captured from `URL.createObjectURL(blob)` in any frame of [tab]. */
+    private fun onManifestCaptured(tab: BrowserTab, text: String, baseUrl: String) {
+        if (isYoutube(tab)) return
+        val pageCtx = contextFor(tab)
+        if (adBlocker.shouldBlockMediaUrl(baseUrl, pageCtx)) return
+        val candidate = tab.media.offerInline(baseUrl, text, referer = baseUrl) ?: return
+        mainHandler.post { launchInlineProbe(tab, candidate, text, pageCtx) }
+    }
+
+    private fun launchInlineProbe(tab: BrowserTab, candidate: MediaCandidate, text: String, pageCtx: PageContext) {
+        if (candidate.epoch != tab.media.epoch) return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Reject inline playlists whose segments/variants are served from a blocked ad host.
+                val firstTarget = runCatching {
+                    when (val p = M3u8.parse(text, candidate.url)) {
+                        is MediaPlaylist -> p.segments.firstOrNull()?.uri
+                        is MasterPlaylist -> p.variants.firstOrNull()?.uri
+                    }
+                }.getOrNull()
+                if (firstTarget != null && adBlocker.shouldBlockMediaUrl(firstTarget, pageCtx)) return@launch
+                val analysis = probeGate.withPermit { mediaProbe.analyzeHlsText(text, candidate.url, ua, headers, inline = true) }
+                if (analysis is MediaAnalysis.Found && tab.media.add(candidate, analysis)) {
+                    publishMedia(tab, pulse = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                tab.media.release(candidate)
+            }
+        }
+    }
+
     private fun launchProbe(tab: BrowserTab, candidate: MediaCandidate, openSheetWhenFound: Boolean) {
         if (candidate.epoch != tab.media.epoch) return
         val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
@@ -593,6 +631,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 kind = if (option.hls) DownloadKind.HLS else DownloadKind.HTTP,
                 lengthEstimated = option.sizeEstimated,
                 isPrivate = mediaSavePrivate,
+                inlineManifest = option.inlineManifest,
             ),
         )
         tab.mediaSheetOpen = false
@@ -684,6 +723,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     tab.touchedVideo = url.ifEmpty { null }
                     tab.touchedAt = SystemClock.uptimeMillis()
                 },
+                manifestSink = { text, baseUrl -> onManifestCaptured(tab, text, baseUrl) },
             ),
             MediaScript.BRIDGE_NAME,
         )

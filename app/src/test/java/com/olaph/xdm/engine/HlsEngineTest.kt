@@ -513,4 +513,29 @@ class HlsEngineTest {
         withTimeout(20_000) { job.await() }
         assertArrayEquals(concat(segs), req.output.readBytes())
     }
+
+    @Test fun inlinePlaylistDownloadsSegmentsWithoutFetchingThePlaylistUrl() = runBlocking {
+        val (segs, pl) = plainStream(6, dir = "/cdn")
+        val absPlaylist = buildString {
+            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n")
+            segs.indices.forEach { append("#EXTINF:4.0,\n").append(base("/cdn/seg$it.ts?tok=$it")).append("\n") }
+            append("#EXT-X-ENDLIST\n")
+        }
+        // The embed URL itself returns 404/HTML — the engine must never GET it.
+        val req = HlsRequest(
+            id = 99,
+            playlistUrl = base("/embed/video-1"),
+            userAgent = "test-agent",
+            workDir = File(tmp.root, "inline-work"),
+            output = File(tmp.root, "inline.out"),
+            concurrency = 3,
+            headers = mapOf("Referer" to base("/embed/video-1"), "Origin" to base("/").trimEnd('/')),
+            inlinePlaylist = absPlaylist,
+        )
+        val result = engine().download(req)
+        assertEquals(0, hits("/embed/video-1"))
+        assertEquals(6, result.segments)
+        assertArrayEquals(concat(segs), req.output.readBytes())
+        assertTrue(seen.all { it.getHeader("Referer") == base("/embed/video-1") })
+    }
 }

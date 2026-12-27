@@ -165,4 +165,34 @@ class MediaCollectorTest {
         c.add(cand, file("https://cdn.example.com/a.mp4"))
         assertEquals("https://player.example.org/embed/9", c.snapshot().single().referer)
     }
+
+    @Test fun inlineManifestsAreDeduplicatedAndMarkedPlayingOnBlobPlayback() {
+        val c = MediaCollector().also { it.reset(page) }
+        val m1 = "#EXTM3U\n#EXTINF:6,\nhttps://cdn.example.com/seg0.ts\n#EXT-X-ENDLIST\n"
+        val m2 = "#EXTM3U\n#EXTINF:6,\nhttps://cdn.example.com/other0.ts\n#EXT-X-ENDLIST\n"
+        val base = "https://site.example.com/embed/1"
+
+        val c1 = c.offerInline(base, m1)
+        assertNotNull(c1)
+        assertNull("same manifest content is ignored", c.offerInline(base, m1))
+        assertNotNull("different manifest from the same embed URL is accepted", c.offerInline(base, m2))
+
+        val analysis = MediaAnalysis.Found(
+            MediaKind.HLS,
+            "HLS",
+            listOf(MediaOption(url = base, label = "Stream", extension = "ts", hls = true, inlineManifest = m1)),
+        )
+        assertTrue(analysis.childUrls.isEmpty())
+        assertTrue(c.add(c1!!, analysis))
+        // Subsequent .ts chunks are counted as segments, not listed.
+        assertNull(c.offer("https://cdn.example.com/seg1.ts"))
+        assertEquals(1, c.groupedSegments)
+
+        c.markPlayingManifest()
+        val snap = c.snapshot()
+        assertEquals(1, snap.size)
+        assertTrue(snap.single().playing)
+        assertEquals(base, snap.single().referer)
+        assertEquals(m1, snap.single().options.single().inlineManifest)
+    }
 }

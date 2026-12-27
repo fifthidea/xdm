@@ -144,6 +144,8 @@ fun AddDownloadSheet(
             trimmed, name, connections, startNow, result, headers,
             kind = if (hls) DownloadKind.HLS else DownloadKind.HTTP,
             isPrivate = savePrivate && privateAvailable,
+            sourcePage = prefill?.pageUrl,
+            inlineManifest = prefill?.inlineManifest?.takeIf { trimmed == prefill.url },
         )
         onAdded()
     }

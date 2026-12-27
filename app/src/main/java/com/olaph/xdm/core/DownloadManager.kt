@@ -217,15 +217,19 @@ class DownloadManager(
     /** Finished HLS segments of download [id]; this directory is the HLS resume state. */
     fun hlsDir(id: Long) = File(tempDir, "hls-$id")
 
+    /** Saved `#EXTM3U` text for an inline (blob-captured) HLS download, kept beside [hlsDir] so resume/retry still works. */
+    fun hlsManifestFile(id: Long) = File(tempDir, "hls-$id.m3u8")
+
     /** The MP4 being written from the concatenated .ts; only exists during (and right after) a conversion. */
     fun convertedFile(id: Long) = File(tempDir, "$id.mp4.part")
 
     private val youtubeJob: YoutubeJob? = youtube?.let { YoutubeJob(engine, dao, it, dashMuxer, tempDir, freeSpace, youtubeRetryDelayMs, youtubeChunkBytes) }
 
-    private fun deleteTemp(id: Long) {
+    private fun deleteTemp(id: Long, keepManifest: Boolean = false) {
         tempFile(id).delete()
         convertedFile(id).delete()
         hlsDir(id).deleteRecursively()
+        if (!keepManifest) hlsManifestFile(id).delete()
         File(tempDir, "yt-$id").deleteRecursively()
     }
 
@@ -297,10 +301,13 @@ class DownloadManager(
         isPrivate: Boolean = false,
         /** The page the link was captured on; without one, a Referer header (if any) stands in. */
         sourcePage: String? = null,
+        /** Captured `#EXTM3U` text when the playlist came from a browser `blob:` URL rather than an HTTP URL. */
+        inlineManifest: String? = null,
     ): Long {
         val name = FilenameUtils.sanitize(fileName.ifBlank { FilenameUtils.resolve(null, url, probe?.mimeType) })
         val page = (sourcePage ?: headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value)
             ?.takeIf { UrlUtils.isHttpUrl(it) }
+        val inline = inlineManifest?.takeIf { kind == DownloadKind.HLS && it.isNotBlank() }
         val id = pumpMutex.withLock {
             val newId = dao.insert(
                 DownloadEntity(
@@ -316,10 +323,18 @@ class DownloadManager(
                     forceStart = startNow,
                     headers = HeaderCodec.encode(headers),
                     kind = kind,
+                    extra = if (inline != null) INLINE_HLS_EXTRA else null,
                     isPrivate = isPrivate,
                     sourcePage = page,
                 ),
             )
+            if (inline != null) {
+                withContext(Dispatchers.IO) {
+                    val file = hlsManifestFile(newId)
+                    file.parentFile?.mkdirs()
+                    file.writeText(inline)
+                }
+            }
             pumpLocked()
             newId
         }
@@ -896,6 +911,13 @@ class DownloadManager(
         val id = d.id
         var assembled = withContext(Dispatchers.IO) { readAssembled(id, temp) }
         if (assembled == null) {
+            val inlinePlaylist = if (d.extra == INLINE_HLS_EXTRA) {
+                withContext(Dispatchers.IO) {
+                    val f = hlsManifestFile(id)
+                    if (!f.isFile) throw FatalDownloadException("Saved stream playlist is missing")
+                    f.readText()
+                }
+            } else null
             var lastPersist = 0L
             val result = hlsEngine.download(
                 HlsRequest(
@@ -906,6 +928,7 @@ class DownloadManager(
                     output = temp,
                     concurrency = d.connections,
                     headers = HeaderCodec.decode(d.headers),
+                    inlinePlaylist = inlinePlaylist,
                 ),
             ) { p ->
                 publishHls(id, p)
@@ -1002,7 +1025,7 @@ class DownloadManager(
     private suspend fun finishCancelled(id: Long) {
         dao.setStatus(id, DownloadStatus.CANCELLED)
         dao.resetProgress(id)
-        withContext(Dispatchers.IO) { deleteTemp(id) }
+        withContext(Dispatchers.IO) { deleteTemp(id, keepManifest = true) }
     }
 
     private fun publish(id: Long, p: EngineProgress) = publishBytes(id, p.downloaded, p.total)
@@ -1026,6 +1049,7 @@ class DownloadManager(
         const val HLS_PERSIST_MS = 1_000L
         const val MAX_TICK_SECONDS = 60L
         const val ASSEMBLED = "assembled.properties"
+        const val INLINE_HLS_EXTRA = "inline-hls"
         val STREAM_EXTENSIONS = setOf("ts", "mp4", "m4v", "m4a", "aac", "mp3", "m3u8", "m3u")
     }
 

@@ -7,6 +7,7 @@ import com.olaph.xdm.engine.M3u8Exception
 import com.olaph.xdm.engine.MasterPlaylist
 import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.MimeTypes
+import com.olaph.xdm.engine.UrlUtils
 import com.olaph.xdm.engine.buildRequest
 import com.olaph.xdm.engine.checkStatus
 import com.olaph.xdm.engine.executeAndUse
@@ -106,24 +107,43 @@ class MediaProbe(client: OkHttpClient) {
 
     private suspend fun analyzeHls(url: String, ua: String, headers: Map<String, String>): MediaAnalysis {
         val text = fetchText(url, ua, headers) ?: return MediaAnalysis.Rejected
+        return analyzeHlsText(text, url, ua, headers, inline = false)
+    }
+
+    /**
+     * Parses an already-fetched (or in-memory `blob:`) HLS playlist. When [inline] is true, every resolved
+     * URI must be an http(s) URL (blocking `file://` or `blob:` references from untrusted frames), and a bare
+     * media playlist carries [MediaOption.inlineManifest] so the downloader does not need to re-fetch it.
+     */
+    suspend fun analyzeHlsText(
+        text: String,
+        baseUrl: String,
+        ua: String,
+        headers: Map<String, String>,
+        inline: Boolean = true,
+    ): MediaAnalysis {
         if (!text.trimStart(M3u8.BOM, ' ', '\n', '\r', '\t').startsWith("#EXTM3U")) return MediaAnalysis.Rejected
         val playlist = try {
-            M3u8.parse(text, url)
+            M3u8.parse(text, baseUrl)
         } catch (_: M3u8Exception) {
             return MediaAnalysis.Rejected
         }
         return when (playlist) {
             is MediaPlaylist -> {
-                val option = HlsOptions.forMedia(playlist) ?: return MediaAnalysis.Rejected
+                if (inline && !hasOnlyHttpUris(playlist)) return MediaAnalysis.Rejected
+                val option = HlsOptions.forMedia(playlist)?.let {
+                    if (inline) it.copy(inlineManifest = text) else it
+                } ?: return MediaAnalysis.Rejected
                 MediaAnalysis.Found(MediaKind.HLS, "HLS", listOf(option))
             }
             is MasterPlaylist -> {
                 if (playlist.variants.isEmpty()) return MediaAnalysis.Rejected
+                if (inline && !hasOnlyHttpUris(playlist)) return MediaAnalysis.Rejected
                 // One variant's media playlist gives duration, live/VOD and the container for the whole master.
                 val best = playlist.bestVariant()
                 val probed = best?.let {
                     try {
-                        fetchText(it.uri, ua, HeaderCodec.scopeToHost(headers, url, it.uri))?.let { t -> M3u8.parse(t, it.uri) as? MediaPlaylist }
+                        fetchText(it.uri, ua, HeaderCodec.scopeToHost(headers, baseUrl, it.uri))?.let { t -> M3u8.parse(t, it.uri) as? MediaPlaylist }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -134,6 +154,16 @@ class MediaProbe(client: OkHttpClient) {
             }
         }
     }
+
+    private fun hasOnlyHttpUris(p: MediaPlaylist): Boolean = p.segments.all { s ->
+        UrlUtils.isHttpUrl(s.uri) &&
+            (s.key?.uri == null || UrlUtils.isHttpUrl(s.key.uri)) &&
+            (s.map == null || UrlUtils.isHttpUrl(s.map.uri))
+    }
+
+    private fun hasOnlyHttpUris(p: MasterPlaylist): Boolean =
+        p.variants.all { UrlUtils.isHttpUrl(it.uri) } &&
+            p.renditions.all { it.uri == null || UrlUtils.isHttpUrl(it.uri) }
 
     // ---- DASH ----
 

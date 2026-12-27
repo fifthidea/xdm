@@ -24,6 +24,8 @@ data class MediaOption(
     val videoOnly: Boolean = false,
     /** Non-null = shown but not selectable ("Live stream — not supported"). */
     val unsupportedReason: String? = null,
+    /** Raw `#EXTM3U` text when the playlist only existed in page memory (`blob:` URL) and has no HTTP playlist URL. */
+    val inlineManifest: String? = null,
 ) {
     val supported: Boolean get() = unsupportedReason == null
 }
@@ -52,6 +54,7 @@ sealed interface MediaAnalysis {
     data object Rejected : MediaAnalysis
     class Found(val kind: MediaKind, val typeLabel: String, val options: List<MediaOption>) : MediaAnalysis {
         /** URLs of child playlists (HLS variants / renditions) so that they are not listed a second time. */
-        val childUrls: List<String> get() = if (kind == MediaKind.HLS) options.filter { it.hls }.map { it.url } else emptyList()
+        val childUrls: List<String>
+            get() = if (kind == MediaKind.HLS) options.filter { it.hls && it.inlineManifest == null }.map { it.url } else emptyList()
     }
 }

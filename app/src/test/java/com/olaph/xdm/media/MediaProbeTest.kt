@@ -269,4 +269,39 @@ class MediaProbeTest {
             cdn.shutdown()
         }
     }
+
+    // ---- inline (blob-captured) HLS ----
+
+    @Test fun inlineHlsMediaPlaylistCarriesItsManifestWithoutNetworkCalls() = runBlocking {
+        val body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nhttps://cdn.example.com/seg0.ts?v=abc\n#EXTINF:6.0,\nhttps://cdn.example.com/seg1.ts?v=def\n#EXT-X-ENDLIST\n"
+        val f = probe.analyzeHlsText(body, "https://site.example.com/embed/42", "ua", emptyMap(), inline = true).found()
+        assertEquals(MediaKind.HLS, f.kind)
+        assertEquals("HLS", f.typeLabel)
+        val o = f.options.single()
+        assertTrue(o.supported)
+        assertTrue(o.hls)
+        assertEquals("ts", o.extension)
+        assertEquals("https://site.example.com/embed/42", o.url)
+        assertEquals(body, o.inlineManifest)
+        assertTrue(f.childUrls.isEmpty())
+        assertTrue("inline media playlist needs no HTTP requests", seen.isEmpty())
+    }
+
+    @Test fun inlineHlsRejectsNonHttpUrisAndNonManifests() = runBlocking {
+        val localFile = "#EXTM3U\n#EXTINF:6,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(localFile, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        val badKey = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"content://secret/key\"\n#EXTINF:6,\nhttps://cdn.example.com/s.ts\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(badKey, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        val subs = "#EXTM3U\n#EXTINF:60,\nhttps://cdn.example.com/en.vtt\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(subs, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText("not a playlist", "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+    }
+
+    @Test fun inlineHlsMasterPlaylistResolvesVariantsOverHttp() = runBlocking {
+        routes["/hls/720.m3u8"] = { playlist("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST") }
+        val f = probe.analyzeHlsText(master, url("/hls/embed"), "ua", emptyMap(), inline = true).found()
+        assertEquals(listOf("720p", "360p"), f.options.map { it.label })
+        assertTrue(f.options.all { it.inlineManifest == null })
+        assertEquals(listOf(url("/hls/720.m3u8"), url("/hls/360.m3u8")), f.options.map { it.url })
+    }
 }

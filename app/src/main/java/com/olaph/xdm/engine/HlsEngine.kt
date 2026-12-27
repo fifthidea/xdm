@@ -41,6 +41,8 @@ class HlsRequest(
     val output: File,
     val concurrency: Int,
     val headers: Map<String, String> = emptyMap(),
+    /** Raw `#EXTM3U` text when the playlist was captured from page memory (`blob:`) and cannot be fetched over HTTP. */
+    val inlinePlaylist: String? = null,
 )
 
 class HlsProgress(
@@ -167,8 +169,10 @@ class HlsEngine(
 
     private suspend fun loadMediaPlaylist(request: HlsRequest): MediaPlaylist {
         var url = request.playlistUrl
+        var inline = request.inlinePlaylist
         repeat(3) {
-            val text = withRetry { fetchBytes(url, request, MAX_PLAYLIST_BYTES).toString(Charsets.UTF_8) }
+            val text = inline?.also { inline = null }
+                ?: withRetry { fetchBytes(url, request, MAX_PLAYLIST_BYTES).toString(Charsets.UTF_8) }
             val parsed = try {
                 M3u8.parse(text, url)
             } catch (e: M3u8Exception) {

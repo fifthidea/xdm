@@ -701,6 +701,42 @@ class DownloadManagerTest {
         }
     }
 
+    @Test fun inlineHlsDownloadSavesManifestSurvivesPauseAndCleansUpOnComplete() = runBlocking {
+        val hls = HlsServer(16).also { it.stallFrom = 6 }
+        try {
+            val inlineManifest = buildString {
+                append("#EXTM3U\n#EXT-X-TARGETDURATION:4\n")
+                hls.segments.indices.forEach { append("#EXTINF:4,\n").append(hls.server.url("/s$it.ts")).append("\n") }
+                append("#EXT-X-ENDLIST\n")
+            }
+            val embedUrl = hls.server.url("/embed/ep-1").toString()
+            val id = manager.add(
+                embedUrl, "Inline video.ts", 2, startNow = true,
+                headers = mapOf("Cookie" to "sid=1", "Referer" to embedUrl),
+                kind = com.olaph.xdm.data.DownloadKind.HLS,
+                sourcePage = "https://site.example.com/video/ep-1",
+                inlineManifest = inlineManifest,
+            )
+            assertTrue("manifest persisted to tempDir", manager.hlsManifestFile(id).isFile)
+            waitUntil("some segments") { (dao.find(id)?.segmentsDone ?: 0) >= 4 }
+
+            manager.pause(id)
+            waitUntil("paused") { status(id) == DownloadStatus.PAUSED }
+            assertTrue("manifest kept while paused", manager.hlsManifestFile(id).isFile)
+
+            hls.stallFrom = Int.MAX_VALUE
+            manager.resume(id)
+            waitUntil("completed") { status(id) == DownloadStatus.COMPLETED }
+
+            assertEquals(0, hls.hits["/embed/ep-1"]?.get() ?: 0)
+            val expected = hls.segments.fold(ByteArray(0)) { a, b -> a + b }
+            assertEquals(sha(expected), sha(files.saved.single().readBytes()))
+            waitUntil("manifest cleaned up") { !manager.hlsManifestFile(id).exists() && !manager.hlsDir(id).exists() }
+        } finally {
+            runCatching { hls.server.shutdown() }
+        }
+    }
+
     @Test fun hlsLiveStreamFailsWithAClearMessage() = runBlocking {
         val live = MockWebServer().apply {
             dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
