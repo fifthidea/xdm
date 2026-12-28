@@ -228,16 +228,6 @@ class HlsEngine(
         dir.listFiles { f -> f.name.endsWith(".tmp") }?.forEach { it.delete() }
     }
 
-    private fun signatureOf(p: MediaPlaylist): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        for (s in p.segments) {
-            md.update(s.uri.substringBefore('?').toByteArray())
-            md.update(s.byteRange?.let { "@${it.offset}+${it.length}" }.orEmpty().toByteArray())
-            md.update('\n'.code.toByte())
-        }
-        return "segments=${p.segments.size}\nsha256=" + md.digest().joinToString("") { "%02x".format(it) } + "\n"
-    }
-
     // ---- one segment ----
 
     private suspend fun fetch(request: HlsRequest, job: Job, keys: KeyCache, inflight: AtomicLong): Long {
@@ -428,8 +418,22 @@ class HlsEngine(
         }
     }
 
-    private companion object {
-        const val BUFFER_SIZE = 64 * 1024
-        const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+    companion object {
+        private const val BUFFER_SIZE = 64 * 1024
+        private const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+
+        /**
+         * Stable identity of a media playlist's segments (paths and byte ranges without query strings):
+         * signed URLs change between sessions, the underlying segment paths do not.
+         */
+        fun signatureOf(p: MediaPlaylist): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            for (s in p.segments) {
+                md.update(s.uri.substringBefore('?').toByteArray())
+                md.update(s.byteRange?.let { "@${it.offset}+${it.length}" }.orEmpty().toByteArray())
+                md.update('\n'.code.toByte())
+            }
+            return "segments=${p.segments.size}\nsha256=" + md.digest().joinToString("") { "%02x".format(it) } + "\n"
+        }
     }
 }

@@ -737,6 +737,59 @@ class DownloadManagerTest {
         }
     }
 
+    @Test fun inlineHlsExpiredMidDownloadResumesFromSavedSegmentsAfterReplaceHlsLink() = runBlocking {
+        val segments = (0 until 10).map { i -> ByteArray(20_000 + i).also { Random(1200L + i).nextBytes(it) } }
+        val hits = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.atomic.AtomicInteger>()
+        val server = MockWebServer().apply {
+            dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    val rawPath = request.path!!
+                    val m = Regex("/s(\\d+)\\.ts\\?v=(old|fresh)").matchEntire(rawPath)
+                        ?: return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                    val idx = m.groupValues[1].toInt()
+                    val token = m.groupValues[2]
+                    // Token "old" expires after segment 4 (HTTP 403); token "fresh" serves everything.
+                    if (token == "old" && idx >= 5) return okhttp3.mockwebserver.MockResponse().setResponseCode(403)
+                    hits.computeIfAbsent(idx) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+                    return okhttp3.mockwebserver.MockResponse().setBody(okio.Buffer().write(segments[idx]))
+                }
+            }
+            start()
+        }
+        try {
+            fun manifest(token: String) = buildString {
+                append("#EXTM3U\n#EXT-X-TARGETDURATION:6\n")
+                segments.indices.forEach { append("#EXTINF:6,\n").append(server.url("/s$it.ts?v=$token")).append("\n") }
+                append("#EXT-X-ENDLIST\n")
+            }
+            val embedUrl = server.url("/embed/1").toString()
+            val id = manager.add(
+                embedUrl, "Expiring.ts", 1, startNow = true,
+                headers = mapOf("Referer" to embedUrl),
+                kind = com.olaph.xdm.data.DownloadKind.HLS,
+                sourcePage = "https://site.example.com/video/1",
+                inlineManifest = manifest("old"),
+            )
+            waitUntil("failed with 403") { status(id) == DownloadStatus.FAILED }
+            assertEquals("Server error: HTTP 403", dao.find(id)!!.error)
+            assertTrue("completed segments 0..4 kept on disk", (manager.hlsDir(id).listFiles { f -> f.name.endsWith(".seg") }?.size ?: 0) >= 5)
+            val savedSig = manager.hlsPlanSignature(id)
+            assertNotNull(savedSig)
+
+            // Refresh with a fresh signed inline manifest -> resumes from segment 5 without re-downloading 0..4!
+            assertTrue(manager.replaceHlsLink(id, embedUrl, mapOf("Referer" to embedUrl), "https://site.example.com/video/1", manifest("fresh")))
+            waitUntil("completed") { status(id) == DownloadStatus.COMPLETED }
+
+            val expected = segments.fold(ByteArray(0)) { a, b -> a + b }
+            assertEquals(sha(expected), sha(files.saved.single().readBytes()))
+            for (i in 0 until 5) assertEquals("segment $i was not re-downloaded", 1, hits[i]?.get() ?: 0)
+            for (i in 5 until 10) assertEquals("segment $i downloaded once with fresh token", 1, hits[i]?.get() ?: 0)
+            waitUntil("manifest cleaned up") { !manager.hlsManifestFile(id).exists() && !manager.hlsDir(id).exists() }
+        } finally {
+            runCatching { server.shutdown() }
+        }
+    }
+
     @Test fun hlsLiveStreamFailsWithAClearMessage() = runBlocking {
         val live = MockWebServer().apply {
             dispatcher = object : okhttp3.mockwebserver.Dispatcher() {

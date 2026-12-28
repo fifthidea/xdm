@@ -15,6 +15,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
@@ -174,8 +180,8 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
             onDispose { browser.downloadHandler = null }
         }
 
-        // "Refresh link": the browser opens the download's page; a file of the same size becomes the new link by itself,
-        // anything the user picks is offered as one.
+        // "Refresh link": the browser opens the download's page; a matching file or HLS stream becomes the new link
+        // automatically, and anything the user picks is offered as one.
         DisposableEffect(browser) {
             browser.refreshHandler = { id, capture ->
                 vm.offerReplacement(id, capture.url, capture.headers, capture.pageUrl)
@@ -185,13 +191,17 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
                 vm.applyRefreshedLink(id, capture.url, capture.headers, capture.pageUrl, probe)
                 route = ROUTE_LIST
             }
-            onDispose { browser.refreshHandler = null; browser.autoRefreshHandler = null }
+            browser.hlsRefreshHandler = { id, capture ->
+                vm.applyRefreshedHlsLink(id, capture)
+                route = ROUTE_LIST
+            }
+            onDispose { browser.refreshHandler = null; browser.autoRefreshHandler = null; browser.hlsRefreshHandler = null }
         }
         val refreshRequest by vm.linkRefreshRequest.collectAsStateWithLifecycle()
         LaunchedEffect(refreshRequest) {
-            val d = refreshRequest ?: return@LaunchedEffect
+            val req = refreshRequest ?: return@LaunchedEffect
             vm.linkRefreshRequest.value = null
-            browser.startRefresh(d)
+            browser.startRefresh(req.download, req.hlsSignature)
             route = ROUTE_BROWSER
         }
         val changeUrlFor by vm.changeUrlFor.collectAsStateWithLifecycle()
@@ -205,61 +215,83 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
         val replacement by vm.replacement.collectAsStateWithLifecycle()
         replacement?.let { ReplacementDialog(it, onConfirm = vm::confirmReplacement, onDismiss = vm::dismissReplacement) }
 
-        when (route) {
-            ROUTE_DETAIL -> {
-                BackHandler { route = backRoute }
-                DetailScreen(vm, detailId, snackbar = snackbar, onBack = { route = backRoute })
-            }
-            ROUTE_SETTINGS -> {
-                BackHandler { route = backRoute }
-                SettingsScreen(vm, snackbar = snackbar, onBack = { route = backRoute })
-            }
-            ROUTE_PRIVATE -> {
-                BackHandler { route = ROUTE_LIST }
-                PrivateScreen(onBack = { route = ROUTE_LIST })
-            }
-            else -> {
-                val inBrowser = route == ROUTE_BROWSER
-                // The browser walks its own history first; only when that is exhausted does back leave it.
-                BackHandler(enabled = inBrowser) { if (!browser.handleBack()) route = ROUTE_LIST }
-                val showNav = !inBrowser || browser.page == BrowserPage.TAB
-                Scaffold(
-                    snackbarHost = { if (inBrowser) SnackbarHost(snackbar) },
-                    bottomBar = {
-                        if (showNav) {
-                            NavigationBar {
-                                NavigationBarItem(
-                                    selected = !inBrowser,
-                                    onClick = { route = ROUTE_LIST },
-                                    icon = { Icon(Icons.Filled.Download, null) },
-                                    label = { Text("Downloads") },
-                                )
-                                NavigationBarItem(
-                                    selected = inBrowser,
-                                    onClick = { route = ROUTE_BROWSER },
-                                    icon = { Icon(Icons.Filled.Public, null) },
-                                    label = { Text("Browser") },
-                                )
+        // Route group: bottom-tab shell (Downloads / Browser) vs pushed sub-screens (Detail / Settings / Private).
+        val topShell = route == ROUTE_LIST || route == ROUTE_BROWSER
+        AnimatedContent(
+            targetState = if (topShell) "shell" else route,
+            transitionSpec = {
+                val pushing = targetState != "shell"
+                if (initialState == "shell" || targetState == "shell") XdmMotion.screenSlide(forward = pushing)
+                else XdmMotion.crossfade()
+            },
+            label = "rootRoute",
+        ) { current ->
+            when (current) {
+                ROUTE_DETAIL -> {
+                    BackHandler { route = backRoute }
+                    DetailScreen(vm, detailId, snackbar = snackbar, onBack = { route = backRoute })
+                }
+                ROUTE_SETTINGS -> {
+                    BackHandler { route = backRoute }
+                    SettingsScreen(vm, snackbar = snackbar, onBack = { route = backRoute })
+                }
+                ROUTE_PRIVATE -> {
+                    BackHandler { route = ROUTE_LIST }
+                    PrivateScreen(onBack = { route = ROUTE_LIST })
+                }
+                else -> {
+                    val inBrowser = route == ROUTE_BROWSER
+                    // The browser walks its own history first; only when that is exhausted does back leave it.
+                    BackHandler(enabled = inBrowser) { if (!browser.handleBack()) route = ROUTE_LIST }
+                    val showNav = !inBrowser || browser.page == BrowserPage.TAB
+                    Scaffold(
+                        snackbarHost = { if (inBrowser) SnackbarHost(snackbar) },
+                        bottomBar = {
+                            AnimatedVisibility(
+                                visible = showNav,
+                                enter = fadeIn(XdmMotion.fastTween) + slideInVertically(XdmMotion.offsetTween) { it },
+                                exit = fadeOut(XdmMotion.fastTween) + slideOutVertically(XdmMotion.offsetTween) { it },
+                            ) {
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = !inBrowser,
+                                        onClick = { route = ROUTE_LIST },
+                                        icon = { Icon(Icons.Filled.Download, null) },
+                                        label = { Text("Downloads") },
+                                    )
+                                    NavigationBarItem(
+                                        selected = inBrowser,
+                                        onClick = { route = ROUTE_BROWSER },
+                                        icon = { Icon(Icons.Filled.Public, null) },
+                                        label = { Text("Browser") },
+                                    )
+                                }
                             }
-                        }
-                    },
-                ) { padding ->
-                    Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
-                        if (inBrowser) {
-                            stateHolder.SaveableStateProvider(ROUTE_BROWSER) {
-                                BrowserScreen(browser, onOpenSettings = { backRoute = ROUTE_BROWSER; route = ROUTE_SETTINGS })
-                            }
-                        } else {
-                            stateHolder.SaveableStateProvider(ROUTE_LIST) {
-                                ListScreen(
-                                    vm,
-                                    filter = filter,
-                                    onFilterChange = { filter = it },
-                                    snackbar = snackbar,
-                                    onOpenDetail = { detailId = it; backRoute = ROUTE_LIST; route = ROUTE_DETAIL },
-                                    onOpenSettings = { backRoute = ROUTE_LIST; route = ROUTE_SETTINGS },
-                                    onOpenPrivate = { route = ROUTE_PRIVATE },
-                                )
+                        },
+                    ) { padding ->
+                        Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
+                            AnimatedContent(
+                                targetState = inBrowser,
+                                transitionSpec = { XdmMotion.crossfade() },
+                                label = "bottomTab",
+                            ) { browserTab ->
+                                if (browserTab) {
+                                    stateHolder.SaveableStateProvider(ROUTE_BROWSER) {
+                                        BrowserScreen(browser, onOpenSettings = { backRoute = ROUTE_BROWSER; route = ROUTE_SETTINGS })
+                                    }
+                                } else {
+                                    stateHolder.SaveableStateProvider(ROUTE_LIST) {
+                                        ListScreen(
+                                            vm,
+                                            filter = filter,
+                                            onFilterChange = { filter = it },
+                                            snackbar = snackbar,
+                                            onOpenDetail = { detailId = it; backRoute = ROUTE_LIST; route = ROUTE_DETAIL },
+                                            onOpenSettings = { backRoute = ROUTE_LIST; route = ROUTE_SETTINGS },
+                                            onOpenPrivate = { route = ROUTE_PRIVATE },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

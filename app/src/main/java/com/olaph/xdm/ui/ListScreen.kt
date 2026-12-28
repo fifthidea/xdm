@@ -1,6 +1,13 @@
 package com.olaph.xdm.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -129,7 +136,6 @@ fun ListScreen(
     var pendingDelete by remember { mutableStateOf<DownloadEntity?>(null) }
     var bulkDelete by remember { mutableStateOf<List<DownloadEntity>?>(null) }
     var overflow by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
     val selected by vm.selected.collectAsStateWithLifecycle()
     val deleteProgress by vm.deleteProgress.collectAsStateWithLifecycle()
     val selecting = selected.isNotEmpty()
@@ -151,45 +157,53 @@ fun ListScreen(
 
     Scaffold(
         topBar = {
-            if (selecting) {
-                val chosen = items.orEmpty().map { it.entity }.filter { it.id in selected }
-                TopAppBar(
-                    title = { Text("${selected.size} selected") },
-                    navigationIcon = { IconButton(onClick = { vm.clearSelection() }) { Icon(Icons.Filled.Close, "Clear selection") } },
-                    actions = {
-                        IconButton(onClick = { vm.selectAll(scoped.map { it.id }) }) { Icon(Icons.Filled.SelectAll, "Select all") }
-                        val completed = chosen.filter { it.status == DownloadStatus.COMPLETED }
-                        if (completed.isNotEmpty()) {
-                            IconButton(onClick = { FileActions.shareMany(context, vm.container, completed) }) { Icon(Icons.Filled.Share, "Share") }
-                        }
-                        IconButton(onClick = { bulkDelete = chosen }) { Icon(Icons.Filled.Delete, "Delete") }
-                    },
-                )
-            } else {
-                TopAppBar(
-                    title = { Text("XDM") },
-                    actions = {
-                        IconButton(onClick = onOpenPrivate) { Icon(Icons.Filled.Lock, "Private folder") }
-                        IconButton(onClick = { vm.pauseAll() }) { Icon(Icons.Filled.PauseCircle, "Pause all") }
-                        IconButton(onClick = { vm.resumeAll() }) { Icon(Icons.Filled.PlayCircle, "Resume all") }
-                        IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
-                        Box {
-                            IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                            DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Delete all (${filter.label}: ${scoped.size})") },
-                                    leadingIcon = { Icon(Icons.Filled.DeleteSweep, null) },
-                                    enabled = scoped.isNotEmpty() && deleteProgress == null,
-                                    onClick = { overflow = false; bulkDelete = scoped },
-                                )
+            AnimatedContent(
+                targetState = selecting,
+                transitionSpec = { XdmMotion.crossfade() },
+                label = "listTopBar",
+            ) { isSelecting ->
+                if (isSelecting) {
+                    val chosen = items.orEmpty().map { it.entity }.filter { it.id in selected }
+                    TopAppBar(
+                        title = { Text("${selected.size} selected") },
+                        navigationIcon = { IconButton(onClick = { vm.clearSelection() }) { Icon(Icons.Filled.Close, "Clear selection") } },
+                        actions = {
+                            IconButton(onClick = { vm.selectAll(scoped.map { it.id }) }) { Icon(Icons.Filled.SelectAll, "Select all") }
+                            val completed = chosen.filter { it.status == DownloadStatus.COMPLETED }
+                            if (completed.isNotEmpty()) {
+                                IconButton(onClick = { FileActions.shareMany(context, vm.container, completed) }) { Icon(Icons.Filled.Share, "Share") }
                             }
-                        }
-                    },
-                )
+                            IconButton(onClick = { bulkDelete = chosen }) { Icon(Icons.Filled.Delete, "Delete") }
+                        },
+                    )
+                } else {
+                    TopAppBar(
+                        title = { Text("XDM") },
+                        actions = {
+                            IconButton(onClick = onOpenPrivate) { Icon(Icons.Filled.Lock, "Private folder") }
+                            IconButton(onClick = { vm.pauseAll() }) { Icon(Icons.Filled.PauseCircle, "Pause all") }
+                            IconButton(onClick = { vm.resumeAll() }) { Icon(Icons.Filled.PlayCircle, "Resume all") }
+                            IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings") }
+                            Box {
+                                IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                                DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete all (${filter.label}: ${scoped.size})") },
+                                        leadingIcon = { Icon(Icons.Filled.DeleteSweep, null) },
+                                        enabled = scoped.isNotEmpty() && deleteProgress == null,
+                                        onClick = { overflow = false; bulkDelete = scoped },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
             }
         },
         floatingActionButton = {
-            if (!selecting) FloatingActionButton(onClick = { vm.openAddSheet() }) { Icon(Icons.Filled.Add, "Add download") }
+            AnimatedVisibility(visible = !selecting, enter = XdmMotion.fabEnter, exit = XdmMotion.fabExit) {
+                FloatingActionButton(onClick = { vm.openAddSheet() }) { Icon(Icons.Filled.Add, "Add download") }
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
@@ -215,63 +229,83 @@ fun ListScreen(
                     )
                 }
             }
-            deleteProgress?.let { p ->
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("Deleting ${p.done} / ${p.total}…", style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(
-                        progress = { if (p.total > 0) p.done.toFloat() / p.total else 0f },
-                        modifier = Modifier.fillMaxWidth(),
+            AnimatedVisibility(visible = deleteProgress != null, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+                deleteProgress?.let { p ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text("Deleting ${p.done} / ${p.total}…", style = MaterialTheme.typography.bodySmall)
+                        SmoothProgressBar(
+                            progress = if (p.total > 0) p.done.toFloat() / p.total else 0f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            val limits = limitsLine(settings, queue)
+            AnimatedVisibility(visible = limits != null, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+                limits?.let { line ->
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
-            limitsLine(settings, queue)?.let { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            if (settings.saveFolderWarning) {
+            AnimatedVisibility(visible = settings.saveFolderWarning, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
                 InfoCard(
                     "The folder you chose for downloads isn't available, so new files go to Download/XDM. Pick another folder in Settings.",
                     actionLabel = "Settings", onAction = onOpenSettings, onDismiss = vm::dismissFolderWarning,
                 )
             }
-            if (BatteryAdvice.shouldShowCard(batteryExempt, settings.batteryCardDismissed, items.orEmpty().map { it.entity })) {
+            val showBatteryCard = BatteryAdvice.shouldShowCard(batteryExempt, settings.batteryCardDismissed, items.orEmpty().map { it.entity })
+            AnimatedVisibility(visible = showBatteryCard, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
                 InfoCard(
                     "Battery saving can stop long downloads in the background; allowing XDM to ignore it keeps them going.",
                     actionLabel = "Allow", onAction = { BackgroundHelp.openBatterySettings(context) }, onDismiss = vm::dismissBatteryCard,
                 )
             }
-            when {
-                shown == null -> Unit
-                shown.isEmpty() -> EmptyState(filter)
-                else -> LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(shown, key = { it.entity.id }) { item ->
-                        DownloadRow(
-                            item = item,
-                            queue = queue,
-                            vm = vm,
-                            selecting = selecting,
-                            checked = item.entity.id in selected,
-                            onClick = {
-                                val d = item.entity
-                                when {
-                                    selecting -> vm.toggleSelected(d.id)
-                                    // A finished file opens in another app; everything else shows its details.
-                                    d.status == DownloadStatus.COMPLETED -> vm.open(context, d)
-                                    else -> onOpenDetail(d.id)
-                                }
-                            },
-                            onLongClick = { if (!selecting) vm.toggleSelected(item.entity.id) },
-                            onDelete = { pendingDelete = item.entity },
-                            onDetails = { onOpenDetail(item.entity.id) },
-                        )
+            AnimatedContent(
+                targetState = filter,
+                transitionSpec = { XdmMotion.tabSlide(forward = targetState.ordinal >= initialState.ordinal) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "filterTab",
+            ) { activeFilter ->
+                val tabItems = items?.filter { activeFilter.matches(it.entity.status) }
+                when {
+                    tabItems == null -> Box(Modifier.fillMaxSize())
+                    tabItems.isEmpty() -> EmptyState(activeFilter)
+                    else -> LazyColumn(
+                        state = rememberLazyListState(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(tabItems, key = { it.entity.id }) { item ->
+                            DownloadRow(
+                                item = item,
+                                queue = queue,
+                                vm = vm,
+                                selecting = selecting,
+                                checked = item.entity.id in selected,
+                                onClick = {
+                                    val d = item.entity
+                                    when {
+                                        selecting -> vm.toggleSelected(d.id)
+                                        // A finished file opens in another app; everything else shows its details.
+                                        d.status == DownloadStatus.COMPLETED -> vm.open(context, d)
+                                        else -> onOpenDetail(d.id)
+                                    }
+                                },
+                                onLongClick = { if (!selecting) vm.toggleSelected(item.entity.id) },
+                                onDelete = { pendingDelete = item.entity },
+                                onDetails = { onOpenDetail(item.entity.id) },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = XdmMotion.fastTween,
+                                    placementSpec = XdmMotion.listSpring,
+                                    fadeOutSpec = XdmMotion.fastTween,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -374,16 +408,28 @@ private fun DownloadRow(
     onLongClick: () -> Unit,
     onDelete: () -> Unit,
     onDetails: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val d = item.entity
+    val containerColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        animationSpec = androidx.compose.animation.core.tween(XdmMotion.FAST_MS),
+        label = "rowColor",
+    )
     Card(
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        colors = if (checked) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
+        modifier = modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (selecting) {
-                Checkbox(checked = checked, onCheckedChange = { onClick() })
-                Spacer(Modifier.width(4.dp))
+            AnimatedVisibility(
+                visible = selecting,
+                enter = fadeIn(XdmMotion.fastTween) + expandHorizontally(),
+                exit = fadeOut(XdmMotion.fastTween) + shrinkHorizontally(),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = checked, onCheckedChange = { onClick() })
+                    Spacer(Modifier.width(4.dp))
+                }
             }
             DownloadIcon(d)
             Spacer(Modifier.width(12.dp))
@@ -405,7 +451,7 @@ private fun DownloadRow(
                     Spacer(Modifier.height(6.dp))
                     val fraction = item.fraction
                     when {
-                        fraction != null -> LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        fraction != null -> SmoothProgressBar(progress = fraction, modifier = Modifier.fillMaxWidth())
                         d.status == DownloadStatus.RUNNING -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(4.dp))
@@ -420,7 +466,11 @@ private fun DownloadRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!selecting) RowActions(d, vm, onDelete, onDetails)
+            AnimatedVisibility(visible = !selecting, enter = fadeIn(XdmMotion.fastTween), exit = fadeOut(XdmMotion.fastTween)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RowActions(d, vm, onDelete, onDetails)
+                }
+            }
         }
     }
 }
@@ -442,19 +492,25 @@ fun RowActions(d: DownloadEntity, vm: MainViewModel, onDelete: () -> Unit, onDet
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
 
-    when (d.status) {
-        DownloadStatus.RUNNING, DownloadStatus.QUEUED ->
-            IconButton(onClick = { vm.pause(d.id) }) { Icon(Icons.Filled.Pause, "Pause") }
-        DownloadStatus.PAUSED ->
-            IconButton(onClick = { vm.resume(d.id) }) { Icon(Icons.Filled.PlayArrow, "Resume") }
-        DownloadStatus.FAILED, DownloadStatus.CANCELLED ->
-            if (LinkRefresh.retryRefreshesLink(d)) {
-                IconButton(onClick = { vm.requestLinkRefresh(d.id) }) { Icon(Icons.Filled.Refresh, "Refresh link") }
-            } else {
-                IconButton(onClick = { vm.retry(d.id) }) { Icon(Icons.Filled.Refresh, "Retry") }
-            }
-        DownloadStatus.COMPLETED ->
-            IconButton(onClick = { vm.open(context, d) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open") }
+    AnimatedContent(
+        targetState = d.status to LinkRefresh.retryRefreshesLink(d),
+        transitionSpec = { XdmMotion.iconSwap() },
+        label = "rowActionIcon",
+    ) { (status, refreshOnRetry) ->
+        when (status) {
+            DownloadStatus.RUNNING, DownloadStatus.QUEUED ->
+                IconButton(onClick = { vm.pause(d.id) }) { Icon(Icons.Filled.Pause, "Pause") }
+            DownloadStatus.PAUSED ->
+                IconButton(onClick = { vm.resume(d.id) }) { Icon(Icons.Filled.PlayArrow, "Resume") }
+            DownloadStatus.FAILED, DownloadStatus.CANCELLED ->
+                if (refreshOnRetry) {
+                    IconButton(onClick = { vm.requestLinkRefresh(d.id) }) { Icon(Icons.Filled.Refresh, "Refresh link") }
+                } else {
+                    IconButton(onClick = { vm.retry(d.id) }) { Icon(Icons.Filled.Refresh, "Retry") }
+                }
+            DownloadStatus.COMPLETED ->
+                IconButton(onClick = { vm.open(context, d) }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open") }
+        }
     }
     Box {
         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }

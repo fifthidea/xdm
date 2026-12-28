@@ -182,6 +182,10 @@ class MediaProbe(client: OkHttpClient) {
         )
     }
 
+    /** Fetches a UTF-8 playlist body up to [MAX_TEXT_BYTES] using scoped cookies and browser headers. */
+    suspend fun fetchPlaylistText(url: String, ua: String, headers: Map<String, String>): String? =
+        fetchText(url, ua, headers)
+
     private suspend fun fetchText(url: String, ua: String, headers: Map<String, String>): String? =
         http.newCall(buildRequest(url, ua, headers = headers)).executeAndUse { r ->
             checkStatus(r.code)

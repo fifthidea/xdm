@@ -20,6 +20,8 @@ import com.olaph.xdm.engine.HlsProgress
 import com.olaph.xdm.engine.HlsRequest
 import com.olaph.xdm.engine.HttpStatusException
 import com.olaph.xdm.engine.LinkMatch
+import com.olaph.xdm.engine.M3u8
+import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.ProbeResult
 import com.olaph.xdm.engine.ProgressStore
 import com.olaph.xdm.engine.SavedState
@@ -522,6 +524,60 @@ class DownloadManager(
         true
     }
 
+    /**
+     * Saved segment-path signature of an HLS download, used to recognise a refreshed playlist of the same stream.
+     * Reads `hls-<id>/plan.txt` written by [HlsEngine], falling back to parsing `hls-<id>.m3u8` if segments never started.
+     */
+    fun hlsPlanSignature(id: Long): String? {
+        File(hlsDir(id), "plan.txt").takeIf { it.isFile }?.let { f ->
+            runCatching { f.readText() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val manifest = hlsManifestFile(id).takeIf { it.isFile } ?: return null
+        return runCatching {
+            val parsed = M3u8.parse(manifest.readText(), "https://localhost/") as? MediaPlaylist ?: return null
+            HlsEngine.signatureOf(parsed)
+        }.getOrNull()
+    }
+
+    /**
+     * Swaps an HLS download's playlist URL/inline manifest and browser headers without deleting finished segments in
+     * [hlsDir]: [HlsEngine] compares segment paths without query strings and continues from the next missing segment.
+     */
+    suspend fun replaceHlsLink(
+        id: Long,
+        url: String,
+        headers: Map<String, String>? = null,
+        sourcePage: String? = null,
+        inlineManifest: String? = null,
+    ): Boolean = pumpMutex.withLock {
+        val d = dao.get(id) ?: return@withLock false
+        if (d.kind != DownloadKind.HLS || d.isPrivate ||
+            d.status == DownloadStatus.COMPLETED || d.status == DownloadStatus.CANCELLED
+        ) return@withLock false
+        jobs[id]?.let {
+            stop(id, StopReason.PAUSE)
+            it.join()
+        }
+        dao.setLink(id, url.trim(), if (headers != null) HeaderCodec.encode(headers) else d.headers, sourcePage?.takeIf { UrlUtils.isHttpUrl(it) })
+        withContext(Dispatchers.IO) {
+            val file = hlsManifestFile(id)
+            if (!inlineManifest.isNullOrBlank()) {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(inlineManifest)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            } else {
+                file.delete()
+            }
+        }
+        dao.requeue(id)
+        pumpLocked()
+        true
+    }
+
     fun cancel(id: Long) = act {
         val d = dao.get(id) ?: return@act
         if (d.status == DownloadStatus.COMPLETED || d.status == DownloadStatus.CANCELLED) return@act
@@ -911,13 +967,14 @@ class DownloadManager(
         val id = d.id
         var assembled = withContext(Dispatchers.IO) { readAssembled(id, temp) }
         if (assembled == null) {
-            val inlinePlaylist = if (d.extra == INLINE_HLS_EXTRA) {
-                withContext(Dispatchers.IO) {
-                    val f = hlsManifestFile(id)
-                    if (!f.isFile) throw FatalDownloadException("Saved stream playlist is missing")
-                    f.readText()
+            val inlinePlaylist = withContext(Dispatchers.IO) {
+                val f = hlsManifestFile(id)
+                when {
+                    f.isFile -> f.readText()
+                    d.extra == INLINE_HLS_EXTRA -> throw FatalDownloadException("Saved stream playlist is missing")
+                    else -> null
                 }
-            } else null
+            }
             var lastPersist = 0L
             val result = hlsEngine.download(
                 HlsRequest(

@@ -139,11 +139,18 @@ class AppContainer(private val app: Application) {
         port = object : RefreshPort {
             override suspend fun get(id: Long) = dao.get(id)
 
+            override suspend fun hlsSignature(id: Long) =
+                kotlinx.coroutines.withContext(Dispatchers.IO) { manager.hlsPlanSignature(id) }
+
             override suspend fun apply(id: Long, found: RefreshOutcome.Found) =
                 manager.applyRefreshedLink(id, found.url, found.probe, found.headers, found.pageUrl) == AppliedLink.Replaced
+
+            override suspend fun applyHls(id: Long, found: RefreshOutcome.FoundHls) =
+                manager.replaceHlsLink(id, found.url, found.headers, found.pageUrl, found.inlineManifest)
         },
-        finder = HeadlessRefresher(app, adBlocker) { url, headers -> manager.probe(url, headers) },
+        finder = HeadlessRefresher(app, adBlocker, httpClient) { url, headers -> manager.probe(url, headers) },
         notifier = notifications,
+        maxPerWindow = 5,
     )
 
     /** Downloads may run in this process: an activity is on screen or the foreground service is up. */

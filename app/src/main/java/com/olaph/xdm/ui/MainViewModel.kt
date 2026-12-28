@@ -382,8 +382,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The download whose page the browser should open to capture a fresh link; consumed by the root screen. */
-    val linkRefreshRequest = MutableStateFlow<DownloadEntity?>(null)
+/** A download whose page the browser should open to capture a fresh link or HLS playlist. */
+data class LinkRefreshRequest(val download: DownloadEntity, val hlsSignature: String? = null)
+
+/** The download whose page the browser should open to capture a fresh link; consumed by the root screen. */
+    val linkRefreshRequest = MutableStateFlow<LinkRefreshRequest?>(null)
 
     /** "Refresh link": opens the download's page in the browser in refresh mode (if it can be refreshed from there). */
     fun requestLinkRefresh(id: Long) {
@@ -392,7 +395,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (d == null || !LinkRefresh.canRefreshFromPage(d)) {
                 _events.send(Event.Message("This download can't be refreshed from its page."))
             } else {
-                linkRefreshRequest.value = d
+                val sig = if (d.isHls) withContext(Dispatchers.IO) { manager.hlsPlanSignature(d.id) } else null
+                linkRefreshRequest.value = LinkRefreshRequest(d, sig)
             }
         }
     }
@@ -434,6 +438,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     android.widget.Toast.makeText(getApplication(), "Link refreshed, resuming", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 AppliedLink.Failed -> _events.send(Event.Message("The link could not be replaced."))
+            }
+        }
+    }
+
+    /** Swaps an HLS download's playlist/headers with a fresh capture and resumes from segments already on disk. */
+    fun applyRefreshedHlsLink(id: Long, capture: PendingDownload) {
+        container.scope.launch {
+            val ok = manager.replaceHlsLink(id, capture.url, capture.headers, capture.pageUrl, capture.inlineManifest)
+            if (ok) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(getApplication(), "Link refreshed, resuming", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                _events.send(Event.Message("The stream link could not be replaced."))
             }
         }
     }

@@ -46,11 +46,18 @@ class AutoRefreshTest {
 
     private class Port : RefreshPort {
         val items = ConcurrentHashMap<Long, DownloadEntity>()
+        val signatures = ConcurrentHashMap<Long, String>()
         val applied = CopyOnWriteArrayList<Long>()
+        val appliedHls = CopyOnWriteArrayList<RefreshOutcome.FoundHls>()
         @Volatile var accepts = true
         override suspend fun get(id: Long) = items[id]
+        override suspend fun hlsSignature(id: Long) = signatures[id]
         override suspend fun apply(id: Long, found: RefreshOutcome.Found): Boolean {
             applied += id
+            return accepts
+        }
+        override suspend fun applyHls(id: Long, found: RefreshOutcome.FoundHls): Boolean {
+            appliedHls += found
             return accepts
         }
     }
@@ -190,7 +197,6 @@ class AutoRefreshTest {
         val calls = AtomicInteger()
         val auto = autoRefresh { _, _ -> calls.incrementAndGet(); found() }
         assertFalse("private", auto.onFailed(download(isPrivate = true)))
-        assertFalse("HLS", auto.onFailed(download(kind = DownloadKind.HLS)))
         assertFalse("YouTube", auto.onFailed(download(kind = DownloadKind.YOUTUBE)))
         assertFalse("not expired", auto.onFailed(download(error = "Server error: HTTP 404")))
         assertFalse("another error", auto.onFailed(download(error = "Not enough free space")))
@@ -201,6 +207,21 @@ class AutoRefreshTest {
         assertEquals(0, calls.get())
         assertTrue("410 counts as expired", auto.onFailed(download(error = "Server error: HTTP 410")))
         assertEquals("refreshed:1", notes.next())
+    }
+
+    @Test fun expiredHlsStreamRefreshesAutomaticallyWhenSignatureMatches() = runBlocking {
+        val sig = "segments=2\nsha256=abc\n"
+        port.signatures[5] = sig
+        val d = download(id = 5, total = -1, kind = DownloadKind.HLS, page = "https://site.test/video/1")
+        val auto = autoRefresh { _, target ->
+            assertTrue(target.isHls)
+            assertEquals(sig, target.hlsSignature)
+            RefreshOutcome.FoundHls("https://site.test/embed/1", mapOf("Referer" to "https://site.test/embed/1"), "https://site.test/video/1", "#EXTM3U\n...", sig)
+        }
+        assertTrue(auto.onFailed(d))
+        assertEquals("refreshed:5", notes.next())
+        assertEquals(1, port.appliedHls.size)
+        assertEquals("#EXTM3U\n...", port.appliedHls.single().inlineManifest)
     }
 
     @Test fun aDownloadRetriedByHandInTheMeantimeIsLeftAlone() = runBlocking {

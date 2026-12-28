@@ -55,7 +55,8 @@ class LinkRefreshTest {
     @Test fun excludedDownloadsStayExcluded() {
         val page = "https://site.test/p"
         assertFalse(LinkRefresh.canRefreshFromPage(download(sourcePage = page, isPrivate = true)))
-        assertFalse(LinkRefresh.canRefreshFromPage(download(sourcePage = page, kind = DownloadKind.HLS)))
+        assertFalse("Change URL stays HTTP-only", LinkRefresh.canChangeLink(download(sourcePage = page, kind = DownloadKind.HLS)))
+        assertTrue("HLS can refresh from its page", LinkRefresh.canRefreshFromPage(download(sourcePage = page, kind = DownloadKind.HLS)))
         assertFalse(LinkRefresh.canRefreshFromPage(download(sourcePage = page, kind = DownloadKind.YOUTUBE)))
         assertFalse(LinkRefresh.canRefreshFromPage(download(sourcePage = page, status = DownloadStatus.COMPLETED)))
         assertTrue(LinkRefresh.canRefreshFromPage(download(sourcePage = page, status = DownloadStatus.PAUSED)))
@@ -128,5 +129,29 @@ class LinkRefreshTest {
         assertFalse(t.firstSighting("https://cdn.test/v.mp4"))
         t.forget("https://cdn.test/v.mp4")
         assertTrue(t.firstSighting("https://cdn.test/v.mp4"))
+    }
+
+    // ---- HLS refresh matching ----
+
+    @Test fun hlsMatcherMatchesFreshSignedTokensForTheSameSegmentPaths() = kotlinx.coroutines.runBlocking {
+        val oldPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttps://cdn.test/vid/seg_0.ts?v=old1\n#EXTINF:6,\nhttps://cdn.test/vid/seg_1.ts?v=old2\n#EXT-X-ENDLIST\n"
+        val freshPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttps://cdn.test/vid/seg_0.ts?v=new1\n#EXTINF:6,\nhttps://cdn.test/vid/seg_1.ts?v=new2\n#EXT-X-ENDLIST\n"
+        val otherVideo = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttps://cdn.test/other/seg_0.ts?v=new1\n#EXT-X-ENDLIST\n"
+
+        val sig = com.olaph.xdm.engine.HlsEngine.signatureOf(
+            com.olaph.xdm.engine.M3u8.parse(oldPlaylist, "https://site.test/embed/1") as com.olaph.xdm.engine.MediaPlaylist,
+        )
+        val target = RefreshTarget(1, "v.ts", -1, isHls = true, hlsSignature = sig)
+        val matcher = HlsRefreshMatcher(target) { _, _ -> null }
+
+        assertNull("unrelated stream is rejected", matcher.checkInline(otherVideo, "https://site.test/embed/1", emptyMap()))
+        assertTrue("target stays open after mismatch", target.isOpen)
+
+        val matched = matcher.checkInline(freshPlaylist, "https://site.test/embed/1", emptyMap())
+        assertEquals("https://site.test/embed/1", matched?.url)
+        assertEquals(freshPlaylist, matched?.inlineManifest)
+        assertEquals(sig, matched?.signature)
+        assertFalse("target is spent after match", target.isOpen)
+        assertNull("second call never matches twice", matcher.checkInline(freshPlaylist, "https://site.test/embed/1", emptyMap()))
     }
 }

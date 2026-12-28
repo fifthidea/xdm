@@ -1,5 +1,6 @@
 package com.olaph.xdm.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,10 +98,12 @@ fun DetailScreen(vm: MainViewModel, id: Long, snackbar: SnackbarHostState, onBac
             Spacer(Modifier.height(16.dp))
 
             val fraction = item.fraction
-            if (d.status != DownloadStatus.COMPLETED) {
-                if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                else if (d.status == DownloadStatus.RUNNING) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
+            AnimatedVisibility(visible = d.status != DownloadStatus.COMPLETED, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+                Column {
+                    if (fraction != null) SmoothProgressBar(progress = fraction, modifier = Modifier.fillMaxWidth())
+                    else if (d.status == DownloadStatus.RUNNING) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                }
             }
             Text(sizeLine(item), style = MaterialTheme.typography.bodyMedium)
             Text(
@@ -109,13 +112,15 @@ fun DetailScreen(vm: MainViewModel, id: Long, snackbar: SnackbarHostState, onBac
                 color = if (d.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (LinkRefresh.offerRefresh(d)) {
-                Text(
-                    "The server refused the link, which usually means it expired. XDM can open the page it came from and pick up a fresh one.",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                Button(onClick = { vm.requestLinkRefresh(d.id) }, modifier = Modifier.padding(top = 4.dp)) { Text("Refresh link") }
+            AnimatedVisibility(visible = LinkRefresh.offerRefresh(d), enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+                Column {
+                    Text(
+                        "The server refused the link, which usually means it expired. XDM can open the page it came from and pick up a fresh one.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Button(onClick = { vm.requestLinkRefresh(d.id) }, modifier = Modifier.padding(top = 4.dp)) { Text("Refresh link") }
+                }
             }
 
             Spacer(Modifier.height(20.dp))

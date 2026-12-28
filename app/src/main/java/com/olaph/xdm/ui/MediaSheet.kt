@@ -1,5 +1,6 @@
 package com.olaph.xdm.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -43,7 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,24 +64,39 @@ fun MediaButton(vm: BrowserViewModel, tab: BrowserTab, modifier: Modifier = Modi
     // On a YouTube video, Shorts or playlist page the button opens the YouTube sheet (the page's own player requests
     // are not sniffed). Home, search and channel pages stay quiet.
     if (vm.isYoutube(tab)) {
-        if (!YoutubeUrls.isDownloadablePage(tab.url)) return
-        FloatingActionButton(onClick = { vm.openYoutube(tab) }, modifier = modifier) {
-            Icon(Icons.Filled.Download, "Download this YouTube video")
+        AnimatedVisibility(
+            visible = YoutubeUrls.isDownloadablePage(tab.url),
+            enter = XdmMotion.fabEnter,
+            exit = XdmMotion.fabExit,
+            modifier = modifier,
+        ) {
+            FloatingActionButton(onClick = { vm.openYoutube(tab) }) {
+                Icon(Icons.Filled.Download, "Download this YouTube video")
+            }
         }
         return
     }
-    if (count == 0) return
 
     val scale = remember { Animatable(1f) }
     LaunchedEffect(tab.mediaPulse) {
         if (tab.mediaPulse > 0) {
-            scale.animateTo(1.3f, tween(160))
-            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+            scale.animateTo(1.24f, tween(140))
+            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
         }
     }
-    FloatingActionButton(onClick = { tab.mediaSheetOpen = true }, modifier = modifier.scale(scale.value)) {
-        BadgedBox(badge = { Badge { Text(count.toString()) } }) {
-            Icon(Icons.Filled.Download, "Download video ($count found)")
+    AnimatedVisibility(
+        visible = count > 0,
+        enter = XdmMotion.fabEnter,
+        exit = XdmMotion.fabExit,
+        modifier = modifier,
+    ) {
+        FloatingActionButton(
+            onClick = { tab.mediaSheetOpen = true },
+            modifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+        ) {
+            BadgedBox(badge = { Badge { Text(count.toString()) } }) {
+                Icon(Icons.Filled.Download, "Download video ($count found)")
+            }
         }
     }
 }

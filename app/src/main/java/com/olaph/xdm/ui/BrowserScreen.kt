@@ -17,6 +17,10 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -148,11 +152,21 @@ fun BrowserScreen(vm: BrowserViewModel, onOpenSettings: () -> Unit) {
         }
     }
 
-    when (vm.page) {
-        BrowserPage.TABS -> TabSwitcherPage(vm)
-        BrowserPage.BOOKMARKS -> BookmarksPage(vm)
-        BrowserPage.HISTORY -> HistoryPage(vm)
-        BrowserPage.TAB -> vm.current?.let { tab -> BrowserTabPage(vm, tab, onOpenSettings) }
+    AnimatedContent(
+        targetState = vm.page,
+        transitionSpec = {
+            if (targetState == BrowserPage.TAB) XdmMotion.screenSlide(forward = false)
+            else if (initialState == BrowserPage.TAB) XdmMotion.screenSlide(forward = true)
+            else XdmMotion.crossfade()
+        },
+        label = "browserPage",
+    ) { page ->
+        when (page) {
+            BrowserPage.TABS -> TabSwitcherPage(vm)
+            BrowserPage.BOOKMARKS -> BookmarksPage(vm)
+            BrowserPage.HISTORY -> HistoryPage(vm)
+            BrowserPage.TAB -> vm.current?.let { tab -> BrowserTabPage(vm, tab, onOpenSettings) }
+        }
     }
 }
 
@@ -180,7 +194,9 @@ private fun BrowserTabPage(vm: BrowserViewModel, tab: BrowserTab, onOpenSettings
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .imePadding(),
     ) {
-        vm.refreshTarget?.let { RefreshBanner(it.fileName, it.canAutoMatch, vm.refreshSlow, onCancel = vm::cancelRefresh) }
+        AnimatedVisibility(visible = vm.refreshTarget != null, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+            vm.refreshTarget?.let { RefreshBanner(it.fileName, it.canAutoMatch, vm.refreshSlow, onCancel = vm::cancelRefresh) }
+        }
         AddressBar(
             tab = tab,
             onSubmit = vm::load,
@@ -189,11 +205,17 @@ private fun BrowserTabPage(vm: BrowserViewModel, tab: BrowserTab, onOpenSettings
             onShield = { shieldOpen = true },
         )
         Box(Modifier.fillMaxWidth().height(3.dp)) {
-            if (tab.loading) {
-                LinearProgressIndicator(progress = { (tab.progress / 100f).coerceIn(0.02f, 1f) }, modifier = Modifier.fillMaxWidth())
+            androidx.compose.animation.AnimatedVisibility(
+                visible = tab.loading,
+                enter = fadeIn(XdmMotion.fastTween),
+                exit = fadeOut(XdmMotion.standardTween),
+            ) {
+                SmoothProgressBar(progress = (tab.progress / 100f).coerceIn(0.02f, 1f), modifier = Modifier.fillMaxWidth())
             }
         }
-        if (tab.findActive) FindBar(vm, tab)
+        AnimatedVisibility(visible = tab.findActive, enter = XdmMotion.bannerEnter, exit = XdmMotion.bannerExit) {
+            FindBar(vm, tab)
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (tab.showHome) {
                 BrowserHome(vm, tab)

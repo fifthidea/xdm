@@ -42,6 +42,8 @@ import com.olaph.xdm.adblock.PopupMode
 import com.olaph.xdm.adblock.RequestAction
 import com.olaph.xdm.adblock.filters.PageContext
 import com.olaph.xdm.adblock.filters.RequestTypeInference
+import com.olaph.xdm.core.HlsRefreshMatch
+import com.olaph.xdm.core.HlsRefreshMatcher
 import com.olaph.xdm.core.LinkRefresh
 import com.olaph.xdm.core.PendingDownload
 import com.olaph.xdm.core.RefreshMatcher
@@ -142,6 +144,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private var refreshTabId = -1
     private var refreshMatcher: RefreshMatcher? = null
+    private var hlsRefreshMatcher: HlsRefreshMatcher? = null
 
     /** Gets the capture the user picked in refresh mode instead of the add sheet (set by the main screen). */
     var refreshHandler: ((downloadId: Long, capture: PendingDownload) -> Unit)? = null
@@ -149,16 +152,25 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     /** Gets the candidate that matched the waiting download's size exactly, with the probe that proved it. */
     var autoRefreshHandler: ((downloadId: Long, capture: PendingDownload, probe: ProbeResult) -> Unit)? = null
 
+    /** Gets the HLS stream that matched (or was picked for) a waiting HLS download in refresh mode. */
+    var hlsRefreshHandler: ((downloadId: Long, capture: PendingDownload) -> Unit)? = null
+
     /**
-     * Opens the page [download] came from in refresh mode: every file the page requests is checked in the background,
-     * and the first one of exactly the download's size becomes its new link.
+     * Opens the page [download] came from in refresh mode: every file (or HLS playlist) the page requests is checked in
+     * the background, and the first exact match becomes its new link.
      */
-    fun startRefresh(download: DownloadEntity) {
+    fun startRefresh(download: DownloadEntity, hlsSignature: String? = null) {
         val page = LinkRefresh.refreshPage(download) ?: return
         endRefresh()
-        val target = RefreshTarget(download.id, download.fileName, download.totalBytes)
+        val target = RefreshTarget(download.id, download.fileName, download.totalBytes, isHls = download.isHls, hlsSignature = hlsSignature)
         refreshTarget = target
-        refreshMatcher = RefreshMatcher(target) { url, headers -> probeGate.withPermit { container.manager.probe(url, headers) } }
+        refreshMatcher = if (download.isHls) null else RefreshMatcher(target) { url, headers ->
+            probeGate.withPermit { container.manager.probe(url, headers) }
+        }
+        hlsRefreshMatcher = if (download.isHls) HlsRefreshMatcher(target) { url, headers ->
+            val ua = headers["User-Agent"] ?: settings.userAgent
+            probeGate.withPermit { mediaProbe.fetchPlaylistText(url, ua, headers) }
+        } else null
         refreshTabId = newTab(page).id
         mainHandler.postDelayed({ if (refreshTarget === target) refreshSlow = true }, REFRESH_PATIENCE_MS)
     }
@@ -169,6 +181,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         refreshTarget?.close()
         refreshTarget = null
         refreshMatcher = null
+        hlsRefreshMatcher = null
         refreshSlow = false
         tabs.forEach { it.webView?.settings?.mediaPlaybackRequiresUserGesture = true }
     }
@@ -178,6 +191,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val target = refreshTarget
         if (target == null) {
             downloadHandler?.invoke(capture)
+        } else if (target.isHls) {
+            if (capture.kind != DownloadKind.HLS) {
+                toast("Pick a stream from the video button: this download is an HLS stream")
+            } else {
+                endRefresh()
+                tabs.firstOrNull { it.id == refreshTabId }?.let { closeTab(it.id) }
+                hlsRefreshHandler?.invoke(target.downloadId, capture)
+            }
         } else if (capture.kind != DownloadKind.HTTP) {
             toast("Pick a plain file link: streams can't be refreshed")
         } else {
@@ -220,12 +241,54 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun checkRefreshCandidate(tab: BrowserTab, candidate: MediaCandidate) {
-        if (refreshTarget == null || candidate.epoch != tab.media.epoch) return
+        val target = refreshTarget ?: return
+        if (candidate.epoch != tab.media.epoch) return
+        if (target.isHls) {
+            if (candidate.kind != MediaClassifier.Kind.HLS && candidate.kind != MediaClassifier.Kind.UNKNOWN_MEDIA) return
+            val matcher = hlsRefreshMatcher ?: return
+            val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+            val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true)
+            viewModelScope.launch(Dispatchers.IO) {
+                val matched = matcher.checkUrl(candidate.url, headers) ?: return@launch
+                mainHandler.post { onHlsRefreshMatched(target, tab, matched, candidate.referer ?: tab.url, ua) }
+            }
+            return
+        }
         if (candidate.kind != MediaClassifier.Kind.VIDEO_FILE && candidate.kind != MediaClassifier.Kind.AUDIO_FILE &&
             candidate.kind != MediaClassifier.Kind.UNKNOWN_MEDIA
         ) return
         val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
         checkRefreshCandidate(tab, candidate.url, DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true))
+    }
+
+    private fun checkInlineHlsRefresh(tab: BrowserTab, text: String, baseUrl: String) {
+        val target = refreshTarget ?: return
+        if (!target.isHls || !target.canAutoMatch) return
+        val matcher = hlsRefreshMatcher ?: return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, baseUrl), ua, baseUrl, withOrigin = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val matched = matcher.checkInline(text, baseUrl, headers) ?: return@launch
+            mainHandler.post { onHlsRefreshMatched(target, tab, matched, baseUrl, ua) }
+        }
+    }
+
+    private fun onHlsRefreshMatched(target: RefreshTarget, tab: BrowserTab, matched: HlsRefreshMatch, referer: String?, ua: String) {
+        if (refreshTarget !== target) return
+        val handler = hlsRefreshHandler
+        endRefresh()
+        if (handler == null) return
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, matched.url), ua, referer ?: tab.url, withOrigin = true)
+        val capture = PendingDownload(
+            url = matched.url,
+            headers = headers,
+            fileName = target.fileName,
+            pageUrl = tab.url,
+            kind = DownloadKind.HLS,
+            inlineManifest = matched.inlineManifest,
+        )
+        tabs.firstOrNull { it.id == refreshTabId }?.let { closeTab(it.id) }
+        handler(target.downloadId, capture)
     }
 
     /** Players that wait for a tap on play never ask for their video; start them (muted), a few times for late ones. */
@@ -538,6 +601,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.getOrNull()
                 if (firstTarget != null && adBlocker.shouldBlockMediaUrl(firstTarget, pageCtx)) return@launch
+                mainHandler.post { checkInlineHlsRefresh(tab, text, candidate.url) }
                 val analysis = probeGate.withPermit { mediaProbe.analyzeHlsText(text, candidate.url, ua, headers, inline = true) }
                 if (analysis is MediaAnalysis.Found && tab.media.add(candidate, analysis)) {
                     publishMedia(tab, pulse = true)
