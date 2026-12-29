@@ -127,4 +127,52 @@ class HlsOptionsTest {
         assertNull(HlsOptions.codecName(null))
         assertNotNull(HlsOptions.codecName("mp4a.40.2"))
     }
+
+    @Test fun sampleIndicesStartAtMiddleAndDeduplicate() {
+        assertEquals(emptyList<Int>(), HlsOptions.sampleIndices(0))
+        assertEquals(listOf(0), HlsOptions.sampleIndices(1))
+        assertEquals(listOf(0, 1), HlsOptions.sampleIndices(2))
+        assertEquals(listOf(1, 0, 2), HlsOptions.sampleIndices(3))
+        assertEquals(listOf(50, 20, 80), HlsOptions.sampleIndices(100))
+    }
+
+    @Test fun measuredSizeOverridesInaccurateBandwidthAndCalibratesSiblings() {
+        // Server claims 720p is 2.4 Mbps (~180 MB for 600s), but actual segments measure 7.2 Mbps (~540 MB).
+        val measured = HlsSizeMeasurement(
+            playlistUrl = "https://cdn.example.com/v/720.m3u8",
+            totalBytes = 540_000_000L,
+            exact = false,
+            measuredBitrateBps = 7_200_000L,
+        )
+        val opts = HlsOptions.forMaster(sampleMaster, vod, measured)
+        val p720 = opts.first { it.label.startsWith("720") }
+        val p360 = opts.first { it.label.startsWith("360") }
+
+        assertEquals(540_000_000L, p720.sizeBytes)
+        assertTrue(p720.sizeEstimated)
+        assertTrue("displays real bitrate", p720.detail!!.contains("7.2 Mbps"))
+        // Sibling 360p (800 kbps declared) scales 3x -> 2.4 Mbps -> 180 MB.
+        assertEquals(2_400_000L * 600 / 8, p360.sizeBytes)
+        assertTrue(p360.detail!!.contains("2.4 Mbps"))
+    }
+
+    @Test fun byteRangePlaylistYieldsExactSizeWithoutEstimation() {
+        val brMedia = media(
+            """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MAP:URI="init.mp4",BYTERANGE="1000@0"
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:500000@1000
+            stream.mp4
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:700000@501000
+            stream.mp4
+            #EXT-X-ENDLIST
+            """,
+        )
+        val o = HlsOptions.forMedia(brMedia)!!
+        assertEquals(1_201_000L, o.sizeBytes)
+        assertFalse("BYTERANGE total is exact", o.sizeEstimated)
+    }
 }

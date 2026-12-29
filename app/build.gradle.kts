@@ -54,8 +54,8 @@ android {
         applicationId = "com.olaph.xdm"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.9.0"
+        versionCode = 21
+        versionName = "0.9.1"
 
         // Empty = crash reporting is not set up in this build.
         buildConfigField("String", "CRASH_RELAY_URL", (privateConfig("crashRelayUrl") ?: "").asBuildConfigString())

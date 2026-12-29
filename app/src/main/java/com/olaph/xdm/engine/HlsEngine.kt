@@ -91,6 +91,7 @@ class HlsEngine(
         val key: HlsKey?,
         val sequence: Long,
         val isSegment: Boolean,
+        val durationMicros: Long = 0L,
     )
 
     suspend fun download(request: HlsRequest, onProgress: suspend (HlsProgress) -> Unit = {}): HlsResult {
@@ -109,19 +110,40 @@ class HlsEngine(
         val jobs = ArrayList<Job>()
         inits.forEach { (id, m) -> jobs += Job(initFiles.getValue(id), m.uri, m.byteRange, m.key, 0, isSegment = false) }
         val segmentJobs = playlist.segments.map { s ->
-            Job(File(dir, "%06d.seg".format(s.index)), s.uri, s.byteRange, s.key, s.sequence, isSegment = true)
+            Job(
+                File(dir, "%06d.seg".format(s.index)),
+                s.uri,
+                s.byteRange,
+                s.key,
+                s.sequence,
+                isSegment = true,
+                durationMicros = (s.duration * 1_000_000.0).toLong().coerceAtLeast(0L),
+            )
         }
         jobs += segmentJobs
 
+        val exactByteRangeTotal = playlist.exactByteRangeSize()
+        val totalDurationMicros = segmentJobs.sumOf { it.durationMicros }
         val doneCount = AtomicInteger(segmentJobs.count { it.file.exists() })
         val doneBytes = AtomicLong(segmentJobs.filter { it.file.exists() }.sumOf { it.file.length() })
+        val doneDurationMicros = AtomicLong(segmentJobs.filter { it.file.exists() }.sumOf { it.durationMicros })
         val inflight = AtomicLong()
         val total = segmentJobs.size
 
         fun snapshot(): HlsProgress {
             val d = doneCount.get()
             val b = doneBytes.get()
-            return HlsProgress(d, total, b + inflight.get(), if (d > 0) b * total / d else -1)
+            val curBytes = b + inflight.get()
+            val doneDur = doneDurationMicros.get()
+            val est = when {
+                exactByteRangeTotal > 0L -> exactByteRangeTotal
+                d == total && total > 0 -> b
+                d > 0 && totalDurationMicros > 0L && doneDur > 0L ->
+                    ((b.toDouble() * totalDurationMicros) / doneDur).toLong().coerceAtLeast(curBytes)
+                d > 0 -> (b * total / d).coerceAtLeast(curBytes)
+                else -> -1L
+            }
+            return HlsProgress(d, total, curBytes, est)
         }
         onProgress(snapshot())
 
@@ -149,6 +171,7 @@ class HlsEngine(
                                     val size = fetch(request, job, keys, inflight)
                                     if (job.isSegment) {
                                         doneBytes.addAndGet(size)
+                                        doneDurationMicros.addAndGet(job.durationMicros)
                                         doneCount.incrementAndGet()
                                     }
                                 }

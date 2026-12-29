@@ -28,6 +28,11 @@ class MediaProbe(client: OkHttpClient) {
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    // Reuses http's connection pool with a short timeout so HLS segment size sampling never stalls detection.
+    private val segmentHttp: OkHttpClient = http.newBuilder()
+        .callTimeout(4, TimeUnit.SECONDS)
+        .build()
+
     suspend fun analyze(
         url: String,
         kind: MediaClassifier.Kind,
@@ -131,7 +136,8 @@ class MediaProbe(client: OkHttpClient) {
         return when (playlist) {
             is MediaPlaylist -> {
                 if (inline && !hasOnlyHttpUris(playlist)) return MediaAnalysis.Rejected
-                val option = HlsOptions.forMedia(playlist)?.let {
+                val measurement = if (inline) null else sampleHlsSize(playlist, ua, headers)
+                val option = HlsOptions.forMedia(playlist, measurement)?.let {
                     if (inline) it.copy(inlineManifest = text) else it
                 } ?: return MediaAnalysis.Rejected
                 MediaAnalysis.Found(MediaKind.HLS, "HLS", listOf(option))
@@ -150,9 +156,87 @@ class MediaProbe(client: OkHttpClient) {
                         null // sizes just stay unknown
                     }
                 }
-                MediaAnalysis.Found(MediaKind.HLS, "HLS", HlsOptions.forMaster(playlist, probed))
+                val measurement = probed?.let {
+                    sampleHlsSize(it, ua, HeaderCodec.scopeToHost(headers, baseUrl, it.url))
+                }
+                MediaAnalysis.Found(MediaKind.HLS, "HLS", HlsOptions.forMaster(playlist, probed, measurement))
             }
         }
+    }
+
+    /**
+     * Measures a VOD playlist's real size: exact from `#EXT-X-BYTERANGE` when present, otherwise by probing up to
+     * 3 distributed segments (middle first) via `HEAD` (falling back to `Range: bytes=0-0` on 405/501 or missing
+     * `Content-Length`). Best-effort: any error or refused probe returns null so detection falls back to `BANDWIDTH`.
+     */
+    private suspend fun sampleHlsSize(
+        playlist: MediaPlaylist,
+        ua: String,
+        headers: Map<String, String>,
+    ): HlsSizeMeasurement? {
+        if (HlsOptions.problem(playlist) != null || HlsOptions.isSubtitles(playlist)) return null
+        HlsOptions.byteRangeMeasurement(playlist)?.let { return it }
+        val indices = HlsOptions.sampleIndices(playlist.segments.size)
+        if (indices.isEmpty()) return null
+
+        val samples = ArrayList<Pair<Int, Long>>(indices.size)
+        var preferRange = false
+        for (idx in indices) {
+            val seg = playlist.segments[idx]
+            val segHeaders = HeaderCodec.scopeToHost(headers, playlist.url, seg.uri)
+            val (len, usedRange) = probeSegmentLength(seg.uri, ua, segHeaders, preferRange)
+            if (usedRange) preferRange = true
+            if (len > 0L) {
+                samples += idx to len
+            } else if (samples.isEmpty()) {
+                // First sample (middle of the stream) couldn't provide a size: stop immediately to avoid hammering the CDN.
+                return null
+            }
+        }
+        return HlsOptions.estimateFromSamples(playlist, samples)
+    }
+
+    private suspend fun probeSegmentLength(
+        url: String,
+        ua: String,
+        headers: Map<String, String>,
+        preferRange: Boolean,
+    ): Pair<Long, Boolean> {
+        if (!preferRange) {
+            val headOutcome = try {
+                segmentHttp.newCall(buildRequest(url, ua, head = true, headers = headers)).executeAndUse { r ->
+                    val mime = r.header("Content-Type")?.let { MimeTypes.normalize(it) }.orEmpty()
+                    val len = r.header("Content-Length")?.toLongOrNull() ?: -1L
+                    when {
+                        r.isSuccessful && !mime.startsWith("text/html") && len > 0L -> len
+                        r.code == 405 || r.code == 501 || (r.isSuccessful && len <= 0L && !mime.startsWith("text/html")) -> -2L // try Range
+                        else -> -1L
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                -1L
+            }
+            if (headOutcome > 0L) return headOutcome to false
+            if (headOutcome != -2L) return -1L to false
+        }
+        val rangeLen = try {
+            segmentHttp.newCall(buildRequest(url, ua, range = "bytes=0-0", headers = headers)).executeAndUse { r ->
+                val mime = r.header("Content-Type")?.let { MimeTypes.normalize(it) }.orEmpty()
+                if (mime.startsWith("text/html")) return@executeAndUse -1L
+                when (r.code) {
+                    206 -> r.header("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
+                    200 -> r.header("Content-Length")?.toLongOrNull() ?: -1L
+                    else -> -1L
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            -1L
+        }
+        return rangeLen to true
     }
 
     private fun hasOnlyHttpUris(p: MediaPlaylist): Boolean = p.segments.all { s ->

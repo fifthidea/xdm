@@ -49,6 +49,31 @@ class MediaPlaylist(
     val duration: Double get() = segments.sumOf { it.duration }
     val hasMap: Boolean get() = segments.any { it.map != null }
 
+    /**
+     * Exact assembled byte size when every segment carries `#EXT-X-BYTERANGE`, or -1 otherwise.
+     * Distinct `#EXT-X-MAP` initialization sections with byte ranges are included as well.
+     */
+    fun exactByteRangeSize(): Long {
+        if (!endList || segments.isEmpty()) return -1L
+        var total = 0L
+        val seenMaps = HashSet<String>()
+        for (s in segments) {
+            val br = s.byteRange ?: return -1L
+            if (br.length <= 0L) return -1L
+            total += br.length
+            val m = s.map
+            if (m != null && seenMaps.add(m.identity)) {
+                val mbr = m.byteRange
+                if (mbr != null && mbr.length > 0L) total += mbr.length
+            }
+        }
+        return total
+    }
+
+    /** True when every distinct `#EXT-X-MAP` (if any) also carries an explicit byte range. */
+    fun allMapsHaveByteRange(): Boolean =
+        segments.mapNotNull { it.map }.distinctBy { it.identity }.all { it.byteRange != null && it.byteRange.length > 0L }
+
     /** Extension of the assembled file: fMP4 → mp4, packed audio → aac/mp3, MPEG-TS → ts. */
     val outputExtension: String
         get() {
