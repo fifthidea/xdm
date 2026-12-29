@@ -95,6 +95,12 @@ sealed interface MoveResult {
     data class Failed(val reason: String) : MoveResult
 }
 
+/** Outcome of on-demand MPEG-TS -> MP4 conversion of a finished download. */
+sealed interface ConvertResult {
+    data class Converted(val fileName: String) : ConvertResult
+    data class Failed(val reason: String) : ConvertResult
+}
+
 /** A candidate replacement link, probed and compared with the download it is meant for. */
 class LinkCheck(val probe: ProbeResult, val verdict: LinkMatch.Verdict)
 
@@ -180,6 +186,11 @@ class DownloadManager(
 
     private val _live = MutableStateFlow<Map<Long, LiveProgress>>(emptyMap())
     val live: StateFlow<Map<Long, LiveProgress>> = _live
+
+    private val speedSamples = ConcurrentHashMap<Long, ArrayDeque<Long>>()
+    private val _speedHistory = MutableStateFlow<Map<Long, List<Long>>>(emptyMap())
+    /** Last [SPEED_HISTORY_POINTS] throughput readings (bytes/sec) per active download, for the detail sparkline. */
+    val speedHistory: StateFlow<Map<Long, List<Long>>> = _speedHistory
 
     private val _deleteProgress = MutableStateFlow<DeleteProgress?>(null)
     /** Non-null while [deleteMany] runs. */
@@ -443,6 +454,90 @@ class DownloadManager(
     }
 
     fun retry(id: Long) = resume(id)
+
+    /** Forces a queued, paused, failed or cancelled download to start immediately (ignoring max-parallel and schedule). */
+    fun startNow(id: Long) = act {
+        val d = dao.get(id) ?: return@act
+        when (d.status) {
+            DownloadStatus.QUEUED -> dao.requeue(id, force = true)
+            DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                val job = jobs[id]
+                if (job != null) {
+                    stopReasons[job] = StopReason.REQUEUE
+                    if (jobs[id] !== job && stopReasons.remove(job, StopReason.REQUEUE)) {
+                        if (d.status == DownloadStatus.CANCELLED) dao.resetProgress(id)
+                        dao.requeue(id, force = true)
+                    }
+                } else {
+                    if (d.status == DownloadStatus.CANCELLED) dao.resetProgress(id)
+                    dao.requeue(id, force = true)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** Requeues every public failed download in one action; private items are never touched from here. */
+    fun retryAllFailed() = act {
+        dao.getByStatus(DownloadStatus.FAILED)
+            .filter { !it.isPrivate && !jobs.containsKey(it.id) }
+            .forEach { dao.requeue(it.id) }
+    }
+
+    /** Renames a finished public download on disk and in Room; returns the final name or null on failure. */
+    suspend fun renamePublic(id: Long, newName: String): String? = withContext(Dispatchers.IO) {
+        val d = dao.get(id)?.takeIf { !it.isPrivate && it.status == DownloadStatus.COMPLETED } ?: return@withContext null
+        val location = d.savedLocation ?: return@withContext null
+        val saved = fileSaver.rename(location, newName, d.savedPath) ?: return@withContext null
+        dao.setSavedFile(id, saved.location, saved.displayPath, saved.fileName, isPrivate = false)
+        saved.fileName
+    }
+
+    /**
+     * Converts a finished `.ts` download (public or private) into an `.mp4` without re-encoding.
+     * Leaves the original file untouched if anything fails; removes the old `.ts` only after the `.mp4` is saved.
+     */
+    suspend fun convertTsToMp4(id: Long): ConvertResult = withContext(Dispatchers.IO) {
+        val d = dao.get(id) ?: return@withContext ConvertResult.Failed("Download not found")
+        if (d.status != DownloadStatus.COMPLETED) return@withContext ConvertResult.Failed("Only completed downloads can be converted")
+        if (!d.fileName.endsWith(".ts", ignoreCase = true)) return@withContext ConvertResult.Failed("Only .ts videos can be converted to MP4")
+        val location = d.savedLocation ?: return@withContext ConvertResult.Failed("File location missing")
+        val store: FileStore = if (d.isPrivate) {
+            privateStore ?: return@withContext ConvertResult.Failed("Private folder unavailable")
+        } else {
+            fileSaver
+        }
+        val inputTmp = File(tempDir, "convert-$id-in.ts")
+        val outTmp = File(tempDir, "convert-$id-out.mp4")
+        try {
+            tempDir.mkdirs()
+            store.open(location).use { input ->
+                inputTmp.outputStream().buffered(128 * 1024).use { out -> input.copyTo(out, 128 * 1024) }
+            }
+            val need = inputTmp.length()
+            if (need <= 0) return@withContext ConvertResult.Failed("Source file is empty")
+            if (freeSpace(tempDir) < need) {
+                return@withContext ConvertResult.Failed("Not enough free space (${Formatters.bytes(need)} needed)")
+            }
+            publishConversion(id, 0, need, d.segmentsTotal)
+            val result = remuxer.remux(inputTmp, outTmp) { done, total ->
+                publishConversion(id, done, total, d.segmentsTotal)
+            }
+            val newName = withStreamExtension(d.fileName, result.extension)
+            val saved = store.save(outTmp, newName, result.mimeType)
+            dao.markCompleted(id, clock(), saved.location, saved.displayPath, saved.fileName, outTmp.length(), note = saved.note)
+            runCatching { store.delete(location) }
+            ConvertResult.Converted(saved.fileName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConvertResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+        } finally {
+            inputTmp.delete()
+            outTmp.delete()
+            _live.update { it - id }
+        }
+    }
 
     // ---- Android's background time limit ----
 
@@ -880,6 +975,8 @@ class DownloadManager(
             // behind. Order matters: the job is removed first, then the reason (resume() relies on it).
             if (stopReasons.remove(self) == StopReason.REQUEUE) withContext(NonCancellable) { requeueStopped(id) }
             meters.remove(id)
+            speedSamples.remove(id)
+            _speedHistory.update { it - id }
             _live.update { it - id }
             scope.launch { pump() }
         }
@@ -1058,6 +1155,7 @@ class DownloadManager(
         val est = p.estimatedTotalBytes
         val eta = if (est > 0) SpeedMeter.etaSeconds((est - p.bytes).coerceAtLeast(0), speed) else -1
         _live.update { it + (id to LiveProgress(p.bytes, est, speed, eta, p.segmentsDone, p.segmentsTotal)) }
+        recordSpeedSample(id, speed)
     }
 
     private suspend fun onStopped(id: Long, reason: StopReason?) {
@@ -1093,6 +1191,17 @@ class DownloadManager(
         val speed = meter.bytesPerSecond()
         val eta = if (total > 0) SpeedMeter.etaSeconds(total - downloaded, speed) else -1
         _live.update { it + (id to LiveProgress(downloaded, total, speed, eta, statusText = statusText)) }
+        recordSpeedSample(id, speed)
+    }
+
+    private fun recordSpeedSample(id: Long, speed: Long) {
+        val ring = speedSamples.getOrPut(id) { ArrayDeque(SPEED_HISTORY_POINTS + 1) }
+        val snap = synchronized(ring) {
+            ring.addLast(speed.coerceAtLeast(0L))
+            while (ring.size > SPEED_HISTORY_POINTS) ring.removeFirst()
+            ring.toList()
+        }
+        _speedHistory.update { it + (id to snap) }
     }
 
     private fun describe(e: Throwable): String = when (e) {
@@ -1105,6 +1214,7 @@ class DownloadManager(
     private companion object {
         const val HLS_PERSIST_MS = 1_000L
         const val MAX_TICK_SECONDS = 60L
+        const val SPEED_HISTORY_POINTS = 48
         const val ASSEMBLED = "assembled.properties"
         const val INLINE_HLS_EXTRA = "inline-hls"
         val STREAM_EXTENSIONS = setOf("ts", "mp4", "m4v", "m4a", "aac", "mp3", "m3u8", "m3u")

@@ -16,6 +16,7 @@ import com.olaph.xdm.core.RefreshOutcome
 import com.olaph.xdm.core.RefreshPort
 import com.olaph.xdm.crash.CrashReporter
 import com.olaph.xdm.data.ALL_MIGRATIONS
+import com.olaph.xdm.data.AppSettings
 import com.olaph.xdm.data.BrowserDao
 import com.olaph.xdm.data.DownloadDao
 import com.olaph.xdm.data.DownloadStatus
@@ -45,7 +46,15 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
+
+/** Defers constructing [NewPipeResolver] until a YouTube URL is actually resolved. */
+private class LazyYoutubeResolver(factory: () -> YoutubeResolver) : YoutubeResolver {
+    private val delegate by lazy(factory)
+    override suspend fun resolve(videoId: String) = delegate.resolve(videoId)
+    override suspend fun playlist(playlistId: String) = delegate.playlist(playlistId)
+}
 
 /** Manual dependency container (no DI framework). */
 class AppContainer(private val app: Application) {
@@ -59,10 +68,21 @@ class AppContainer(private val app: Application) {
     val browserDao: BrowserDao = db.browserDao()
     val settings = SettingsRepository(app)
 
+    // Lock-free snapshot of the latest settings so FileSaver never blocks on runBlocking in steady state.
+    @Volatile private var latestSettings = AppSettings()
+    private val settingsReady = AtomicBoolean(false)
+    private val filterListsStarted = AtomicBoolean(false)
+
     // Read fresh at every save, so a folder chosen a moment ago is used by the next download that finishes.
     val fileSaver = FileSaver(
         app,
-        target = { runBlocking(Dispatchers.IO) { settings.current() }.saveTarget },
+        target = {
+            if (settingsReady.get()) latestSettings.saveTarget
+            else runBlocking(Dispatchers.IO) { settings.current() }.also {
+                latestSettings = it
+                settingsReady.set(true)
+            }.saveTarget
+        },
         onFolderUnavailable = { scope.launch { settings.setSaveFolderWarning(true) } },
     )
     val notifications = NotificationHelper(app, fileSaver)
@@ -90,7 +110,7 @@ class AppContainer(private val app: Application) {
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
-    val youtube: YoutubeResolver = NewPipeResolver(httpClient)
+    val youtube: YoutubeResolver = LazyYoutubeResolver { NewPipeResolver(httpClient) }
 
     val adBlocker = AdBlocker()
     val filterLists = FilterListRepository(
@@ -148,7 +168,12 @@ class AppContainer(private val app: Application) {
             override suspend fun applyHls(id: Long, found: RefreshOutcome.FoundHls) =
                 manager.replaceHlsLink(id, found.url, found.headers, found.pageUrl, found.inlineManifest)
         },
-        finder = HeadlessRefresher(app, adBlocker, httpClient) { url, headers -> manager.probe(url, headers) },
+        finder = HeadlessRefresher(
+            app = app,
+            adBlocker = adBlocker,
+            httpClient = httpClient,
+            onBeforeLoad = ::ensureFilterListsLoaded,
+        ) { url, headers -> manager.probe(url, headers) },
         notifier = notifications,
         maxPerWindow = 5,
     )
@@ -166,6 +191,17 @@ class AppContainer(private val app: Application) {
         manager.resumeSystemPaused()
     }
 
+    /**
+     * Starts loading the compiled adblock filter lists on demand (Browser, Ad Blocker settings, or headless link
+     * refresh). Cold-starting XDM for downloads or Share -> XDM avoids allocating ~26 MB of filter tables until needed.
+     */
+    fun ensureFilterListsLoaded() {
+        if (!filterListsStarted.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            settings.flow.map { it.enabledFilterLists }.distinctUntilChanged().collectLatest { filterLists.load(it) }
+        }
+    }
+
     fun start() {
         vaultLock.start()
         manager.restore()
@@ -176,13 +212,24 @@ class AppContainer(private val app: Application) {
                 scope.launch { notifications.showScheduledReady(dao.getByStatus(DownloadStatus.QUEUED).size) }
             }
         }
-        scope.launch { settings.flow.map { it.speedLimitBytesPerSec }.distinctUntilChanged().collect { speedLimiter.bytesPerSecond = it } }
-        scope.launch { settings.flow.map { it.schedule }.distinctUntilChanged().collect { ScheduleAlarm.reschedule(app, it) } }
-        // Ad blocker: settings first (cheap), then the filter lists off the main thread (compiled cache when nothing
-        // changed). Until both are in, nothing is blocked. Toggling a list in Settings reloads.
-        scope.launch { settings.flow.collect { adBlocker.configure(it.blockAds, it.adAllowedSites, it.popupMode) } }
-        scope.launch(Dispatchers.IO) {
-            settings.flow.map { it.enabledFilterLists }.distinctUntilChanged().collectLatest { filterLists.load(it) }
+        // Single collector keeps settings snapshot, speed limiter, schedule alarm and adblock flags in sync.
+        scope.launch {
+            var lastSpeed = Long.MIN_VALUE
+            var lastSchedule: com.olaph.xdm.core.SchedulePlan? = null
+            settings.flow.collect { s ->
+                latestSettings = s
+                settingsReady.set(true)
+                if (s.speedLimitBytesPerSec != lastSpeed) {
+                    lastSpeed = s.speedLimitBytesPerSec
+                    speedLimiter.bytesPerSecond = lastSpeed
+                }
+                val sched = s.schedule
+                if (sched != lastSchedule) {
+                    lastSchedule = sched
+                    ScheduleAlarm.reschedule(app, sched)
+                }
+                adBlocker.configure(s.blockAds, s.adAllowedSites, s.popupMode)
+            }
         }
         // Keep a foreground service alive exactly while something runs or may start now (once the queue may run). Downloads
         // that wait for the schedule or the charger do not count: an idle service only uses up the system's time budget.

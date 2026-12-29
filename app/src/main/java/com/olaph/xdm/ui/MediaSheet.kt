@@ -18,10 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -71,7 +67,7 @@ fun MediaButton(vm: BrowserViewModel, tab: BrowserTab, modifier: Modifier = Modi
             modifier = modifier,
         ) {
             FloatingActionButton(onClick = { vm.openYoutube(tab) }) {
-                Icon(Icons.Filled.Download, "Download this YouTube video")
+                Icon(XdmIcons.Download, "Download this YouTube video")
             }
         }
         return
@@ -95,7 +91,7 @@ fun MediaButton(vm: BrowserViewModel, tab: BrowserTab, modifier: Modifier = Modi
             modifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
         ) {
             BadgedBox(badge = { Badge { Text(count.toString()) } }) {
-                Icon(Icons.Filled.Download, "Download video ($count found)")
+                Icon(XdmIcons.Download, "Download video ($count found)")
             }
         }
     }
@@ -225,7 +221,7 @@ private fun OptionRow(media: DetectedMedia, option: MediaOption, onPick: (MediaO
                 )
             }
         }
-        if (enabled) Icon(Icons.Filled.Download, null, tint = MaterialTheme.colorScheme.primary)
+        if (enabled) Icon(XdmIcons.Download, null, tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -247,7 +243,7 @@ private fun TypeChip(label: String) {
 @Composable
 private fun PlayingMark() {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(XdmIcons.PlayArrow, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
         Text("Playing", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }

@@ -314,22 +314,72 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private var nextId = 1
     private var visits = 0
+    private var tabsRestored = false
+    private var incognitoCleaned = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val incognitoHosts = mutableSetOf<String>() // only used when profiles are unavailable
     private val mediaProbe = MediaProbe(container.httpClient)
     private val probeGate = Semaphore(3)
 
-    private val documentStartSupported: Boolean =
+    // Lazy so opening XDM on the Downloads tab never triggers Chromium WebView provider initialization on cold start.
+    private val documentStartSupported: Boolean by lazy {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
+    }
 
-    private val profilesSupported: Boolean =
+    private val profilesSupported: Boolean by lazy {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
+    }
+
+    /** Links extracted by "Grab page links"; non-null opens the batch-grab sheet. */
+    var grabbedLinks by mutableStateOf<List<GrabbedLink>?>(null)
+        private set
+    var grabbingLinks by mutableStateOf(false)
+        private set
+
+    private val sessionBlockedCounter = java.util.concurrent.atomic.AtomicInteger()
+    var sessionBlocked by mutableIntStateOf(0)
+        private set
 
     init {
-        viewModelScope.launch { container.settings.flow.collect { settings = it } }
+        viewModelScope.launch {
+            container.settings.flow.collect { s ->
+                settings = s
+                if (!tabsRestored) {
+                    tabsRestored = true
+                    restoreSavedTabsIfFresh(s)
+                }
+            }
+        }
+        newTab()
+    }
+
+    private fun restoreSavedTabsIfFresh(s: AppSettings) {
+        if (!s.restoreTabs || s.savedTabUrls.isEmpty()) return
+        if (tabs.size != 1 || tabs[0].url != null || !tabs[0].showHome || tabs[0].webView != null) return
+        tabs.clear()
+        for (savedUrl in s.savedTabUrls) {
+            val tab = BrowserTab(nextId++, incognito = false)
+            tab.url = savedUrl
+            tab.restoreUrl = savedUrl
+            tab.showHome = false
+            tabs.add(tab)
+        }
+        currentId = tabs.last().id
+    }
+
+    private fun persistTabs() {
+        if (!settings.restoreTabs) return
+        val urls = tabs.filter { !it.incognito && !it.showHome && UrlUtils.isHttpUrl(it.url.orEmpty()) }
+            .mapNotNull { it.url }
+            .takeLast(20)
+        viewModelScope.launch { container.settings.setSavedTabUrls(urls) }
+    }
+
+    private fun ensureIncognitoCleaned() {
+        if (incognitoCleaned) return
+        incognitoCleaned = true
         // A previous process may have died with incognito tabs open; their profile must not outlive them.
         if (profilesSupported) runCatching { ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE) }
-        newTab()
     }
 
     // ---- tabs ----
@@ -367,6 +417,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             currentId = tabs.firstOrNull { it.id == tab.openerId }?.id ?: tabs[(index - 1).coerceAtLeast(0)].id
         }
         if (tab.incognito && tabs.none { it.incognito }) clearIncognitoData()
+        if (!tab.incognito) persistTabs()
     }
 
     fun closeAllTabs() {
@@ -388,17 +439,81 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun navigate(tab: BrowserTab, url: String) {
+        container.ensureFilterListsLoaded()
         tab.showHome = false
         tab.url = url
         tab.title = ""
         webViewFor(tab).loadUrl(url)
+        if (!tab.incognito) persistTabs()
     }
 
     fun goBack() { current?.webView?.takeIf { it.canGoBack() }?.goBack() }
     fun goForward() { current?.webView?.takeIf { it.canGoForward() }?.goForward() }
     fun reload() { current?.webView?.reload() }
     fun stop() { current?.webView?.stopLoading() }
-    fun goHome() { current?.showHome = true }
+    fun goHome() {
+        current?.showHome = true
+        persistTabs()
+    }
+
+    /** Extracts downloadable links, images and media tags from [tab]'s active page into the grabber sheet. */
+    fun grabPageLinks(tab: BrowserTab) {
+        val wv = tab.webView
+        if (wv == null || tab.showHome) {
+            toast("Open a web page first")
+            return
+        }
+        grabbingLinks = true
+        val pageCtx = contextFor(tab)
+        wv.evaluateJavascript(PageLinkGrabber.SCRIPT) { raw ->
+            viewModelScope.launch(Dispatchers.Default) {
+                val links = PageLinkGrabber.parse(raw) { url ->
+                    adBlocker.shouldBlockRequest(url, com.olaph.xdm.adblock.filters.RequestType.OTHER, pageCtx)
+                }
+                mainHandler.post {
+                    grabbingLinks = false
+                    if (links.isEmpty()) toast("No downloadable links found on this page")
+                    else grabbedLinks = links
+                }
+            }
+        }
+    }
+
+    fun dismissGrabbedLinks() {
+        grabbedLinks = null
+    }
+
+    /** Queues every picked link from the page link grabber, forwarding the tab's cookies, UA and Referer. */
+    fun downloadGrabbedLinks(tab: BrowserTab, selected: List<GrabbedLink>, startNow: Boolean, isPrivate: Boolean) {
+        if (selected.isEmpty()) return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val pageUrl = tab.url
+        val connections = settings.connections
+        val privateAllowed = isPrivate && vaultReady.value
+        val itemsWithHeaders = selected.map { link ->
+            val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, link.url), ua, pageUrl, withOrigin = true)
+            link to headers
+        }
+        grabbedLinks = null
+        container.scope.launch {
+            var added = 0
+            for ((link, headers) in itemsWithHeaders) {
+                val kind = if (MediaClassifier.isHlsUrl(link.url)) DownloadKind.HLS else DownloadKind.HTTP
+                container.manager.add(
+                    url = link.url,
+                    fileName = link.fileName,
+                    connections = connections,
+                    startNow = startNow,
+                    headers = headers,
+                    kind = kind,
+                    isPrivate = privateAllowed,
+                    sourcePage = pageUrl,
+                )
+                added++
+            }
+            mainHandler.post { toast("Added $added download${if (added == 1) "" else "s"}") }
+        }
+    }
 
     /**
      * System back: closes overlays, then walks the WebView history, then closes a page-opened tab.
@@ -728,7 +843,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     val appContext: Context get() = getApplication()
 
     fun webViewFor(tab: BrowserTab): WebView {
+        container.ensureFilterListsLoaded()
         tab.webView?.let { return it }
+        ensureIncognitoCleaned()
         val wv = createWebView(tab)
         tab.webView = wv
         tab.restoreUrl?.let { tab.restoreUrl = null; wv.loadUrl(it) }
@@ -812,6 +929,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private enum class Blocked { REQUEST, POPUP, REDIRECT }
 
     private fun countBlocked(tab: BrowserTab, kind: Blocked = Blocked.REQUEST) {
+        sessionBlockedCounter.incrementAndGet()
         when (kind) {
             Blocked.REQUEST -> tab.blockedRequestCounter.incrementAndGet()
             Blocked.POPUP -> tab.blockedPopupCounter.incrementAndGet()
@@ -828,6 +946,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         tab.blockedRequests = tab.blockedRequestCounter.get()
         tab.blockedPopups = tab.blockedPopupCounter.get()
         tab.blockedRedirects = tab.blockedRedirectCounter.get()
+        sessionBlocked = sessionBlockedCounter.get()
     }
 
     private fun resetBlocked(tab: BrowserTab) {
@@ -1127,6 +1246,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             if (tab.title.isBlank()) tab.title = view.title.orEmpty()
             syncNav(view)
             recordVisit(tab)
+            if (!tab.incognito) persistTabs()
             if (!isYoutube(tab)) view.evaluateJavascript(MediaScript.SOURCE, null) // idempotent; covers WebViews without document-start scripts
             view.evaluateJavascript(AdScript.SOURCE, null) // idempotent as well; late-created slots are still hidden by the style
             tryPlayback(tab, view)

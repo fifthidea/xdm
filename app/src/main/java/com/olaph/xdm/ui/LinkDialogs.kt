@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -65,7 +63,7 @@ fun ChangeUrlDialog(download: DownloadEntity, onDismiss: () -> Unit, onCheck: (S
                             val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
                             val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                             url = UrlUtils.extractFirstUrl(text) ?: text.trim()
-                        }) { Icon(Icons.Filled.ContentPaste, "Paste") }
+                        }) { Icon(XdmIcons.ContentPaste, "Paste") }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )

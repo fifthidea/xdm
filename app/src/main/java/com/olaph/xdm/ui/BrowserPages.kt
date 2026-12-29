@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,23 +20,19 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,31 +64,119 @@ fun BrowserHome(vm: BrowserViewModel, tab: BrowserTab) {
         columns = GridCells.Fixed(4),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (tab.incognito) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Filled.VisibilityOff, null, Modifier.size(40.dp))
-                    Text("Incognito tab", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "History is not saved and the cookies of this session are removed when the last incognito tab is closed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(XdmIcons.VisibilityOff, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Incognito tab", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "History is not saved and the cookies of this session are removed when the last incognito tab is closed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { Text("Speed dial", style = MaterialTheme.typography.titleSmall) }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    onClick = { vm.page = BrowserPage.BOOKMARKS },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(XdmIcons.BookmarkBorder, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.size(6.dp))
+                        Text("Bookmarks", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Surface(
+                    onClick = { vm.page = BrowserPage.HISTORY },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(XdmIcons.History, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.size(6.dp))
+                        Text("History", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!tab.incognito) {
+                    Surface(
+                        onClick = { vm.newTab(incognito = true) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(XdmIcons.VisibilityOff, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.size(6.dp))
+                            Text("Private", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("Speed dial", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        }
         if (bookmarks.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    "Bookmark a page from the menu and it shows up here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(XdmIcons.Public, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Ad-free browsing & video capture", style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
+                        Text(
+                            "Enter a URL or search above. Bookmark favorite sites from the menu to pin them here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
         items(bookmarks, key = { "b${it.id}" }) { b ->
@@ -99,7 +185,9 @@ fun BrowserHome(vm: BrowserViewModel, tab: BrowserTab) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
-                    Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                    Modifier
+                        .size(54.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -108,11 +196,14 @@ fun BrowserHome(vm: BrowserViewModel, tab: BrowserTab) {
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
+                Spacer(Modifier.height(6.dp))
                 Text(b.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (recent.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { Text("Recent", style = MaterialTheme.typography.titleSmall) }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("Recent", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+            }
             items(recent, key = { "h${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { h ->
                 Column(Modifier.fillMaxWidth().clickable { vm.openUrl(h.url) }.padding(vertical = 6.dp)) {
                     Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -137,12 +228,12 @@ fun TabSwitcherPage(vm: BrowserViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Tabs (${vm.tabs.size})") },
-                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                title = { Text("Tabs (${vm.tabs.size})", style = MaterialTheme.typography.titleMedium.tabular()) },
+                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(XdmIcons.ArrowBack, "Back") } },
                 actions = {
-                    IconButton(onClick = { vm.closeAllTabs() }) { Icon(Icons.Filled.DeleteSweep, "Close all tabs") }
-                    IconButton(onClick = { vm.newTab(incognito = true) }) { Icon(Icons.Filled.VisibilityOff, "New incognito tab") }
-                    IconButton(onClick = { vm.newTab() }) { Icon(Icons.Filled.Add, "New tab") }
+                    IconButton(onClick = { vm.closeAllTabs() }) { Icon(XdmIcons.DeleteSweep, "Close all tabs") }
+                    IconButton(onClick = { vm.newTab(incognito = true) }) { Icon(XdmIcons.VisibilityOff, "New incognito tab") }
+                    IconButton(onClick = { vm.newTab() }) { Icon(XdmIcons.Add, "New tab") }
                 },
             )
         },
@@ -158,14 +249,16 @@ fun TabSwitcherPage(vm: BrowserViewModel) {
                 val selected = tab.id == vm.currentId
                 Card(
                     onClick = { vm.selectTab(tab.id) },
-                    border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                    shape = RoundedCornerShape(16.dp),
+                    border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                    else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (tab.incognito) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (tab.incognito) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        containerColor = if (tab.incognito) MaterialTheme.colorScheme.inverseSurface else MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = if (tab.incognito) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
                     ),
                 ) {
                     Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (tab.incognito) Icon(Icons.Filled.VisibilityOff, null, Modifier.size(16.dp))
+                        if (tab.incognito) Icon(XdmIcons.VisibilityOff, null, Modifier.size(16.dp))
                         Text(
                             tab.displayTitle,
                             modifier = Modifier.weight(1f).padding(start = if (tab.incognito) 6.dp else 0.dp),
@@ -174,7 +267,7 @@ fun TabSwitcherPage(vm: BrowserViewModel) {
                             style = MaterialTheme.typography.labelLarge,
                         )
                         IconButton(onClick = { vm.closeTab(tab.id) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.Close, "Close tab", Modifier.size(18.dp))
+                            Icon(XdmIcons.Close, "Close tab", Modifier.size(18.dp))
                         }
                     }
                     Text(
@@ -196,27 +289,49 @@ fun TabSwitcherPage(vm: BrowserViewModel) {
 @Composable
 fun BookmarksPage(vm: BrowserViewModel) {
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(bookmarks, query) {
+        val q = query.trim()
+        if (q.isEmpty()) bookmarks else bookmarks.filter { it.title.contains(q, true) || it.url.contains(q, true) }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Bookmarks") },
-                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(XdmIcons.ArrowBack, "Back") } },
             )
         },
     ) { padding ->
-        if (bookmarks.isEmpty()) {
-            EmptyMessage(padding, "No bookmarks yet")
-        } else {
-            LazyColumn(Modifier.padding(padding).fillMaxSize()) {
-                items(bookmarks, key = { it.id }) { b ->
-                    ListItem(
-                        headlineContent = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(b.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        trailingContent = {
-                            IconButton(onClick = { vm.removeBookmark(b.id) }) { Icon(Icons.Filled.Delete, "Remove bookmark") }
-                        },
-                        modifier = Modifier.clickable { vm.openUrl(b.url) },
-                    )
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            if (bookmarks.isNotEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search bookmarks…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(XdmIcons.Search, null, Modifier.size(18.dp)) },
+                    trailingIcon = if (query.isNotEmpty()) ({
+                        IconButton(onClick = { query = "" }) { Icon(XdmIcons.Close, "Clear") }
+                    }) else null,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            if (filtered.isEmpty()) {
+                EmptyMessage(PaddingValues(0.dp), if (bookmarks.isEmpty()) "No bookmarks yet" else "No matching bookmarks")
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(filtered, key = { it.id }) { b ->
+                        ListItem(
+                            headlineContent = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(b.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingContent = {
+                                IconButton(onClick = { vm.removeBookmark(b.id) }) { Icon(XdmIcons.Delete, "Remove bookmark") }
+                            },
+                            modifier = Modifier.clickable { vm.openUrl(b.url) },
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    }
                 }
             }
         }
@@ -227,33 +342,55 @@ fun BookmarksPage(vm: BrowserViewModel) {
 @Composable
 fun HistoryPage(vm: BrowserViewModel) {
     val history by vm.history.collectAsStateWithLifecycle()
+    var query by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    val filtered = remember(history, query) {
+        val q = query.trim()
+        if (q.isEmpty()) history else history.filter { it.title.contains(q, true) || it.url.contains(q, true) }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("History") },
-                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onClick = { vm.page = BrowserPage.TAB }) { Icon(XdmIcons.ArrowBack, "Back") } },
                 actions = {
                     IconButton(onClick = { confirmClear = true }, enabled = history.isNotEmpty()) {
-                        Icon(Icons.Filled.DeleteSweep, "Clear history")
+                        Icon(XdmIcons.DeleteSweep, "Clear history")
                     }
                 },
             )
         },
     ) { padding ->
-        if (history.isEmpty()) {
-            EmptyMessage(padding, "No history")
-        } else {
-            LazyColumn(Modifier.padding(padding).fillMaxSize()) {
-                items(history, key = { it.id }) { h ->
-                    ListItem(
-                        headlineContent = { Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(h.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        trailingContent = {
-                            IconButton(onClick = { vm.removeHistory(h.id) }) { Icon(Icons.Filled.Close, "Remove from history") }
-                        },
-                        modifier = Modifier.clickable { vm.openUrl(h.url) },
-                    )
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            if (history.isNotEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search history…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(XdmIcons.Search, null, Modifier.size(18.dp)) },
+                    trailingIcon = if (query.isNotEmpty()) ({
+                        IconButton(onClick = { query = "" }) { Icon(XdmIcons.Close, "Clear") }
+                    }) else null,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            if (filtered.isEmpty()) {
+                EmptyMessage(PaddingValues(0.dp), if (history.isEmpty()) "No history" else "No matching history")
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(filtered, key = { it.id }) { h ->
+                        ListItem(
+                            headlineContent = { Text(h.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(h.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingContent = {
+                                IconButton(onClick = { vm.removeHistory(h.id) }) { Icon(XdmIcons.Close, "Remove from history") }
+                            },
+                            modifier = Modifier.clickable { vm.openUrl(h.url) },
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    }
                 }
             }
         }

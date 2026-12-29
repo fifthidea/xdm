@@ -3,6 +3,7 @@ package com.olaph.xdm.adblock.filters
 import com.olaph.xdm.adblock.Gzip
 import com.olaph.xdm.adblock.HostNames
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Registrable-domain ("eTLD+1") lookup backed by the Public Suffix List (https://publicsuffix.org, MPL-2.0).
@@ -18,8 +19,19 @@ class PublicSuffixList private constructor(
 ) {
     val size: Int get() = rules.size + wildcards.size + exceptions.size
 
+    private val suffixCache = ConcurrentHashMap<String, String>(256)
+    private val regDomainCache = ConcurrentHashMap<String, String>(256)
+
     /** The public suffix of [host] (`co.uk` for `a.b.co.uk`); the last label when no rule matches (`*` rule). */
     fun publicSuffix(host: String): String {
+        suffixCache[host]?.let { return it }
+        val found = computePublicSuffix(host)
+        if (suffixCache.size >= MAX_CACHE) suffixCache.clear()
+        suffixCache[host] = found
+        return found
+    }
+
+    private fun computePublicSuffix(host: String): String {
         var i = 0
         while (true) {
             val s = if (i == 0) host else host.substring(i)
@@ -37,13 +49,26 @@ class PublicSuffixList private constructor(
      * literals, or null when the host is itself a public suffix (`co.uk`) or blank.
      */
     fun registrableDomain(host: String?): String? {
-        val h = HostNames.normalize(host) ?: return null
-        if (HostNames.isIpLiteral(h)) return h
-        val suffix = publicSuffix(h)
-        if (suffix.length >= h.length) return null
-        val head = h.substring(0, h.length - suffix.length - 1)
-        val start = head.lastIndexOf('.') + 1
-        return h.substring(start)
+        if (host.isNullOrEmpty()) return null
+        regDomainCache[host]?.let { return if (it === NO_DOMAIN) null else it }
+        val h = HostNames.normalize(host)
+        val computed = if (h == null) {
+            null
+        } else if (HostNames.isIpLiteral(h)) {
+            h
+        } else {
+            val suffix = publicSuffix(h)
+            if (suffix.length >= h.length) {
+                null
+            } else {
+                val headEnd = h.length - suffix.length - 1
+                val dot = h.lastIndexOf('.', headEnd - 1)
+                if (dot < 0) h else h.substring(dot + 1)
+            }
+        }
+        if (regDomainCache.size >= MAX_CACHE) regDomainCache.clear()
+        regDomainCache[host] = computed ?: NO_DOMAIN
+        return computed
     }
 
     /**
@@ -74,6 +99,9 @@ class PublicSuffixList private constructor(
     }
 
     companion object {
+        private const val MAX_CACHE = 1024
+        private val NO_DOMAIN = String(CharArray(0))
+
         /** Parses the PSL text format (comments `//`, `*.` wildcards, `!` exceptions). Never throws. */
         fun parse(lines: Sequence<String>): PublicSuffixList {
             val rules = HashSet<String>()

@@ -18,9 +18,12 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.IntOffset
 
@@ -82,7 +85,12 @@ object XdmMotion {
  * draw lambda so progress ticks do not trigger recomposition of the surrounding row.
  */
 @Composable
-fun SmoothProgressBar(progress: Float, modifier: Modifier = Modifier) {
+fun SmoothProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = ProgressIndicatorDefaults.linearTrackColor,
+) {
     val animated by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = XdmMotion.progressSpring,
@@ -91,6 +99,9 @@ fun SmoothProgressBar(progress: Float, modifier: Modifier = Modifier) {
     LinearProgressIndicator(
         progress = { animated },
         modifier = modifier,
+        color = color,
+        trackColor = trackColor,
         strokeCap = StrokeCap.Round,
+        drawStopIndicator = {},
     )
 }

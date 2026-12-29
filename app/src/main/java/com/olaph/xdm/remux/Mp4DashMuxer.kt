@@ -1,6 +1,5 @@
 package com.olaph.xdm.remux
 
-import android.media.MediaCodec
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
@@ -21,6 +20,7 @@ import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
 import androidx.media3.muxer.MuxerException
+import androidx.media3.muxer.SeekableMuxerOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,7 +28,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.EOFException
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -189,7 +188,7 @@ class Mp4DashMuxer : DashMuxer {
             return queue.peekFirst()
         }
 
-        fun poll(): Sample = queue.pollFirst()
+        fun poll(): Sample = checkNotNull(queue.pollFirst())
 
         fun close() {
             runCatching { extractor.release() }
@@ -257,7 +256,7 @@ class Mp4DashMuxer : DashMuxer {
             // Time 0 is the earliest first sample; the offset between audio and video stays as it is.
             val origin = listOfNotNull(firstV?.timeUs, firstA?.timeUs).min()
 
-            val m = Mp4Muxer.Builder(FileOutputStream(output))
+            val m = Mp4Muxer.Builder(SeekableMuxerOutput.of(output.path))
                 .setSampleBatchingEnabled(true)
                 .setSampleCopyingEnabled(false)
                 .build()

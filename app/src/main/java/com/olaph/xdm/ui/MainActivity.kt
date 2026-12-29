@@ -6,10 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
@@ -24,10 +24,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Public
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -47,8 +47,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import android.widget.Toast
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olaph.xdm.XdmApp
 import com.olaph.xdm.browser.BrowserPage
@@ -131,17 +132,19 @@ private const val ROUTE_PRIVATE = "private"
 @Composable
 fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val stats by vm.stats.collectAsStateWithLifecycle()
     val showSheet by vm.showAddSheet.collectAsStateWithLifecycle()
     val sheetPrefill by vm.addSheetPrefill.collectAsStateWithLifecycle()
     val vaultReady by vm.vaultReady.collectAsStateWithLifecycle()
     val openPrivate by vm.openPrivateRequest.collectAsStateWithLifecycle()
 
-    XdmTheme(settings.theme) {
+    XdmTheme(settings.theme, useDynamicColor = settings.useDynamicColor) {
         var route by rememberSaveable { mutableStateOf(ROUTE_LIST) }
         // Where detail/settings return to (they can be opened from either bottom tab).
         var backRoute by rememberSaveable { mutableStateOf(ROUTE_LIST) }
         var detailId by rememberSaveable { mutableLongStateOf(-1L) }
         var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
+        var initialBatchMode by rememberSaveable { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
         val stateHolder = rememberSaveableStateHolder()
 
@@ -174,9 +177,17 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
             route = ROUTE_DETAIL
         }
 
+        // Start loading adblock filter lists only when the user enters the Browser tab.
+        LaunchedEffect(route) {
+            if (route == ROUTE_BROWSER) vm.container.ensureFilterListsLoaded()
+        }
+
         // Downloads started in the browser open the same add sheet as every other entry point.
         DisposableEffect(browser) {
-            browser.downloadHandler = { vm.openAddSheet(it) }
+            browser.downloadHandler = {
+                initialBatchMode = false
+                vm.openAddSheet(it)
+            }
             onDispose { browser.downloadHandler = null }
         }
 
@@ -244,6 +255,7 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
                     // The browser walks its own history first; only when that is exhausted does back leave it.
                     BackHandler(enabled = inBrowser) { if (!browser.handleBack()) route = ROUTE_LIST }
                     val showNav = !inBrowser || browser.page == BrowserPage.TAB
+                    val activeCount = stats.runningCount + stats.queuedCount
                     Scaffold(
                         snackbarHost = { if (inBrowser) SnackbarHost(snackbar) },
                         bottomBar = {
@@ -252,17 +264,28 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
                                 enter = fadeIn(XdmMotion.fastTween) + slideInVertically(XdmMotion.offsetTween) { it },
                                 exit = fadeOut(XdmMotion.fastTween) + slideOutVertically(XdmMotion.offsetTween) { it },
                             ) {
-                                NavigationBar {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    tonalElevation = 0.dp,
+                                ) {
                                     NavigationBarItem(
                                         selected = !inBrowser,
                                         onClick = { route = ROUTE_LIST },
-                                        icon = { Icon(Icons.Filled.Download, null) },
+                                        icon = {
+                                            BadgedBox(badge = {
+                                                if (activeCount > 0) {
+                                                    Badge { Text(if (activeCount > 99) "99+" else activeCount.toString()) }
+                                                }
+                                            }) {
+                                                Icon(XdmIcons.Download, null)
+                                            }
+                                        },
                                         label = { Text("Downloads") },
                                     )
                                     NavigationBarItem(
                                         selected = inBrowser,
                                         onClick = { route = ROUTE_BROWSER },
-                                        icon = { Icon(Icons.Filled.Public, null) },
+                                        icon = { Icon(XdmIcons.Public, null) },
                                         label = { Text("Browser") },
                                     )
                                 }
@@ -286,9 +309,15 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
                                             filter = filter,
                                             onFilterChange = { filter = it },
                                             snackbar = snackbar,
+                                            sessionBlockedAds = browser.sessionBlocked,
                                             onOpenDetail = { detailId = it; backRoute = ROUTE_LIST; route = ROUTE_DETAIL },
                                             onOpenSettings = { backRoute = ROUTE_LIST; route = ROUTE_SETTINGS },
                                             onOpenPrivate = { route = ROUTE_PRIVATE },
+                                            onOpenBatchImport = {
+                                                initialBatchMode = true
+                                                vm.openAddSheet()
+                                            },
+                                            onOpenBrowser = { route = ROUTE_BROWSER },
                                         )
                                     }
                                 }
@@ -306,9 +335,24 @@ fun XdmRoot(vm: MainViewModel, browser: BrowserViewModel) {
                 defaultConnections = settings.connections,
                 privateAvailable = vaultReady,
                 defaultPrivate = settings.savePrivateByDefault,
-                onDismiss = vm::closeAddSheet,
-                onAdded = vm::closeAddSheet,
-                onYoutube = vm::openYoutube,
+                startInBatchMode = initialBatchMode && sheetPrefill == null,
+                onDismiss = {
+                    initialBatchMode = false
+                    vm.closeAddSheet()
+                },
+                onAdded = {
+                    initialBatchMode = false
+                    vm.closeAddSheet()
+                },
+                onBatchAdded = { count ->
+                    initialBatchMode = false
+                    vm.closeAddSheet()
+                    vm.emitMessage("Added $count download${if (count == 1) "" else "s"}")
+                },
+                onYoutube = {
+                    initialBatchMode = false
+                    vm.openYoutube(it)
+                },
                 onOpenExisting = vm::openDownload,
             )
         }

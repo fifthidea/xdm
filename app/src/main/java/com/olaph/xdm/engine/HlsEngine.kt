@@ -11,9 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -137,10 +135,16 @@ class HlsEngine(
                     }
                 }
                 try {
-                    val gate = Semaphore(request.concurrency.coerceIn(1, 32))
-                    jobs.map { job ->
+                    // Fixed-size worker pool instead of one coroutine per segment: bounds coroutine overhead on
+                    // long streams and keeps segment pickup strictly ordered (important for concurrency=1 resume).
+                    val workers = min(request.concurrency.coerceIn(1, 32), jobs.size.coerceAtLeast(1))
+                    val cursor = AtomicInteger(0)
+                    List(workers) {
                         async {
-                            gate.withPermit {
+                            while (true) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= jobs.size) break
+                                val job = jobs[idx]
                                 if (!job.file.exists()) {
                                     val size = fetch(request, job, keys, inflight)
                                     if (job.isSegment) {
@@ -291,15 +295,30 @@ class HlsEngine(
                     remaining = range.length
                 }
                 val buf = ByteArray(BUFFER_SIZE)
+                var cipherOut = if (cipher != null) ByteArray(BUFFER_SIZE + 32) else null
                 var size = 0L
                 tmp.parentFile?.mkdirs()
-                tmp.outputStream().use { out ->
+                tmp.outputStream().buffered(BUFFER_SIZE).use { out ->
                     while (remaining > 0) {
                         val n = input.read(buf, 0, min(limiter.maxChunk(buf.size).toLong(), remaining).toInt())
                         if (n < 0) break
                         remaining -= n
-                        val chunk = if (cipher != null) cipher.update(buf, 0, n) else buf.copyOf(n)
-                        if (chunk != null && chunk.isNotEmpty()) { out.write(chunk); size += chunk.size }
+                        if (cipher == null) {
+                            out.write(buf, 0, n)
+                            size += n
+                        } else {
+                            val needed = cipher.getOutputSize(n)
+                            var dest = cipherOut!!
+                            if (dest.size < needed) {
+                                dest = ByteArray(needed)
+                                cipherOut = dest
+                            }
+                            val dec = cipher.update(buf, 0, n, dest, 0)
+                            if (dec > 0) {
+                                out.write(dest, 0, dec)
+                                size += dec
+                            }
+                        }
                         count(n.toLong())
                         limiter.acquire(n)
                     }
@@ -419,7 +438,7 @@ class HlsEngine(
     }
 
     companion object {
-        private const val BUFFER_SIZE = 64 * 1024
+        private const val BUFFER_SIZE = 128 * 1024
         private const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
 
         /**

@@ -114,20 +114,25 @@ class DownloadEngine(
                 val ticker = launch {
                     var lastPersistTime = System.nanoTime()
                     var lastPersistBytes = sum()
+                    var lastPersistCount = snapshot().size
                     while (true) {
                         delay(tickMs)
                         val snap = snapshot()
                         val done = snap.sumOf { it.downloaded }
                         onProgress(EngineProgress(done, total, snap))
                         val now = System.nanoTime()
-                        if ((now - lastPersistTime) / 1_000_000 >= persistIntervalMs ||
-                            done - lastPersistBytes >= persistBytes
+                        val changed = done != lastPersistBytes || snap.size != lastPersistCount
+                        if (changed && (
+                            (now - lastPersistTime) / 1_000_000 >= persistIntervalMs ||
+                                done - lastPersistBytes >= persistBytes
+                            )
                         ) {
                             // Data first, bookkeeping second: persisted progress never exceeds durable bytes.
                             withContext(Dispatchers.IO) { channel.force(false) }
                             store.saveProgress(request.id, snap)
                             lastPersistTime = now
                             lastPersistBytes = done
+                            lastPersistCount = snap.size
                         }
                     }
                 }
@@ -357,6 +362,7 @@ class DownloadEngine(
                 val body = r.body ?: throw IOException("Empty response body")
                 val input = body.byteStream()
                 val buf = ByteArray(BUFFER_SIZE)
+                val writeBuf = ByteBuffer.wrap(buf)
                 while (discard > 0) {
                     val n = input.read(buf, 0, min(buf.size.toLong(), discard).toInt())
                     if (n < 0) throw IOException("Connection closed while skipping to byte $offset")
@@ -373,7 +379,9 @@ class DownloadEngine(
                     if (n < 0) break
                     val allowed = table.claim(seg, pos, n)
                     if (allowed > 0) {
-                        writeFully(channel, buf, allowed, pos)
+                        writeBuf.limit(allowed)
+                        writeBuf.position(0)
+                        writeFully(channel, writeBuf, pos)
                         pos += allowed
                         seg.downloaded.addAndGet(allowed.toLong())
                     }
@@ -387,8 +395,7 @@ class DownloadEngine(
         }
     }
 
-    private fun writeFully(channel: FileChannel, buf: ByteArray, len: Int, position: Long) {
-        val bb = ByteBuffer.wrap(buf, 0, len)
+    private fun writeFully(channel: FileChannel, bb: ByteBuffer, position: Long) {
         var pos = position
         while (bb.hasRemaining()) pos += channel.write(bb, pos)
     }
@@ -434,7 +441,7 @@ class DownloadEngine(
     private class ReduceConnections : Exception()
 
     private companion object {
-        const val BUFFER_SIZE = 64 * 1024
+        const val BUFFER_SIZE = 128 * 1024
     }
 }
 

@@ -60,12 +60,14 @@ class HeadlessRefresher(
     private val app: Application,
     private val adBlocker: AdBlocker,
     httpClient: OkHttpClient = OkHttpClient(),
+    private val onBeforeLoad: () -> Unit = {},
     private val probe: suspend (url: String, headers: Map<String, String>) -> ProbeResult,
 ) : LinkFinder {
     private val probeGate = Semaphore(3)
     private val mediaProbe = MediaProbe(httpClient)
 
     override suspend fun find(page: String, target: RefreshTarget): RefreshOutcome = withContext(Dispatchers.Main) {
+        onBeforeLoad()
         val session = try {
             Session(page, target)
         } catch (e: CancellationException) {

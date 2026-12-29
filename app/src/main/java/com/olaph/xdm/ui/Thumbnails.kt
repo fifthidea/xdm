@@ -7,7 +7,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,17 +95,17 @@ object Thumbnails {
         return Bitmap.createScaledBitmap(b, MAX_WIDTH, h, true).also { if (it !== b) b.recycle() }
     }
 
-    /** Drops the cached thumbnails of [ids] (public and private variants). */
+    /** Drops the cached thumbnails of [ids] (public and private variants) without wiping unrelated entries. */
     fun forget(context: Context, ids: Collection<Long>) {
         if (ids.isEmpty()) return
-        memory.evictAll()
         val prefixes = ids.flatMap { listOf("$it-", "p$it-") }
+        memory.snapshot().keys.forEach { k -> if (prefixes.any { k.startsWith(it) }) memory.remove(k) }
         dir(context).listFiles()?.filter { f -> prefixes.any { f.name.startsWith(it) } }?.forEach { it.delete() }
     }
 
     /** "Reset private folder": every private thumbnail goes. */
     fun forgetPrivate(context: Context) {
-        memory.evictAll()
+        memory.snapshot().keys.forEach { k -> if (k.startsWith("p")) memory.remove(k) }
         dir(context).listFiles()?.filter { it.name.startsWith("p") }?.forEach { it.delete() }
     }
 }
@@ -124,9 +123,9 @@ private fun rememberMediaInfo(d: DownloadEntity): MediaInfo? {
 fun MediaThumbnail(d: DownloadEntity, modifier: Modifier, fallback: @Composable () -> Unit) {
     val image = rememberMediaInfo(d)?.image
     if (image != null) {
-        Image(image, null, modifier.clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+        Image(image, null, modifier.clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
     } else {
-        Box(modifier) { fallback() }
+        fallback()
     }
 }
 

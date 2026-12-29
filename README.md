@@ -24,7 +24,11 @@ XDM is for downloading files and videos you're **allowed** to download: your own
 - **Resume after restart** (Settings, on by default): downloads that were running or queued when the phone switched off, or when XDM was updated, go back to the queue; ones you paused stay paused, and "Wi-Fi only" still applies. Up to Android 14 they continue on their own after a reboot. Android 15 and later don't let an app start a download service at boot, so XDM posts a "downloads ready to resume" notification instead, and they continue when you tap Resume or open the app. After an app update they continue on their own on every version.
 - Per-segment retries with exponential backoff for I/O errors and 5xx; 4xx fails right away (except 408/429).
 - File names come from `Content-Disposition` (including RFC 5987 `filename*`), then the URL path, then the MIME type. Names are sanitized and collisions become `name (1).ext`.
-- **Queue** with a parallel limit (3 by default), pause / resume / cancel / retry per item, pause all / resume all, and "Start now" to skip the limit.
+- **Queue** with a parallel limit (3 by default), pause / resume / cancel / retry per item, pause all / resume all, retry all failed, and "Start now" to skip the limit.
+- **Batch URL import & custom headers**: switch the add sheet to Batch mode to paste raw text or a list of links (deduplicated automatically), pick quick connection presets (`1×`, `4×`, `8×`, `16×`), or pass custom HTTP headers (`Authorization`, `Referer`, `Cookie`, etc.) for single downloads.
+- **Search, sort, filter & stats**: inline search by file name or URL, filter by status and file category (Video, Audio, Images, Documents, Archives, Apps), sort by newest, name, size, progress or status, export visible or selected links, and check aggregate download statistics.
+- **Details, checksum verifier & rename**: live speed sparkline and per-segment progress bar on the details screen, streaming **SHA-256 / MD5 / SHA-1** checksum verification (with paste-to-compare), rename finished public files in place, and on-demand lossless `.ts` → `.mp4` conversion.
+- **Appearance**: System, Light, Dark and **AMOLED pure black** themes, plus a toggle for Android 12+ Material You dynamic colors.
 - Foreground service with a summary notification plus per-download controls. It stops by itself when nothing is running.
 - **Wi-Fi only** option, which waits while the network is metered.
 - Finished files go to `Download/XDM/` (MediaStore on Android 10+), to a folder you choose (below), or into the private folder (below).
@@ -79,7 +83,8 @@ XDM is for downloading files and videos you're **allowed** to download: your own
 **How private is it?** The files live in XDM's app-internal storage (`files/private/`). Android's app sandbox keeps other apps, file managers, the gallery and MediaStore out, and the device's file-based encryption protects them while the phone is locked. There is **no extra encryption by XDM**: anyone with root access to the phone (or a tool that copies app data with root) can read the files. The PIN only guards XDM's own screens. The folder and the PIN are excluded from cloud backups and device-to-device transfers. While a private download is still running, its partial data is in XDM's temporary folder (app-specific storage, not indexed by the gallery); it only moves into the private folder when it's finished. Thumbnails of private videos are kept in XDM's internal cache and deleted with the item or by a reset. Uninstalling XDM deletes the private folder.
 
 ### Built-in browser
-- Tabs, incognito tabs, bookmarks, history, a speed-dial home page, desktop mode, find in page, and WebView dark mode where supported.
+- Tabs, incognito tabs, optional tab restore across restarts (Settings), searchable bookmarks and history, a speed-dial home page, desktop mode, find in page, and WebView dark mode where supported.
+- **Grab page links**: extract direct links (videos, audio, images, documents, archives, apps) from the current page in one tap, filter by type or search, and queue them in a batch.
 - Downloads started in the browser open XDM's "Add download" sheet instead of the system downloader. The page's cookie, User-Agent and Referer are carried along and kept across pause/resume and app restarts.
 - Long-press a link, image or video for "Download with XDM", "Open in new tab", "Copy link" and "Share link".
 - **Fullscreen video**: a video's fullscreen button fills the screen, hides the system bars, keeps the screen on and allows landscape. Rotating doesn't reload the page. Back, switching tabs or leaving the browser ends it.
@@ -118,7 +123,7 @@ Then:
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The APK ends up in `app/build/outputs/apk/debug/app-debug.apk`. To install it, allow "Install unknown apps" for whatever app opens the file. On Android 13+, allow notifications when asked.
+The debug APK ends up in `app/build/outputs/apk/debug/app-debug.apk`. For a smaller R8-minified, resource-shrunk release build, run `./gradlew assembleRelease` (configure a keystore in `private.properties` below to sign it). To install an APK, allow "Install unknown apps" for whatever app opens the file. On Android 13+, allow notifications when asked.
 
 Builds are signed with the default Android debug key, which differs per machine, so an APK built elsewhere can't update one that's already installed. Use your own keystore through `private.properties` (below) if you want a stable signature.
 
@@ -164,10 +169,10 @@ CI runs the unit tests, a build and lint, then a smoke test on an emulator. That
 - The duplicate check compares links as written, so a link that is re-signed on every visit is only caught by its name or size. A page that signs links per visit may offer a file with another ETag, which means starting over.
 - **Video**: no DRM (by design). Live HLS isn't downloaded. DASH (`.mpd`) outside YouTube is detected but not downloadable yet. `blob:` players only work when the real manifest shows up in network traffic. HLS to MP4 supports H.264/H.265 with AAC/MP3; other codecs keep the `.ts`. Detection is heuristic, so false hits and misses happen.
 - **YouTube**: depends on NewPipeExtractor keeping up with YouTube. No account login, so age-restricted, members-only, paid and private videos can't be downloaded. Live streams, premieres and channels aren't supported. Video comes as H.264 up to 1080p, or AV1 above that; VP9/WebM isn't offered because media3's MP4 muxer rejects it. Audio is always AAC. No subtitles or chapters. Datacenter and VPN IPs often hit the bot check.
-- **Ad blocking**: scriptlets (`+js()`), procedural selectors, `$replace`, `csp`, `removeparam` and similar rules aren't supported and are skipped. Sites that need scriptlets, YouTube's video ads among them, still show ads. `redirect=` blocks instead of serving a stub. Request types are inferred because WebView doesn't report them. Lists use about 27 MB of heap, and the first compile after an install or update takes a few seconds.
+- **Ad blocking**: scriptlets (`+js()`), procedural selectors, `$replace`, `csp`, `removeparam` and similar rules aren't supported and are skipped. Sites that need scriptlets, YouTube's video ads among them, still show ads. `redirect=` blocks instead of serving a stub. Request types are inferred because WebView doesn't report them. Filter lists load lazily when you open the browser or Ad blocker settings (~26 MB of heap once loaded), and the first compile after an install or update takes a few seconds.
 - Saved cookies aren't refreshed on their own. When a session or link expires, "Refresh link" (or "Change URL…") captures new ones from the browser.
 - **Private folder**: see "How private is it?" above. A move into the folder needs free space for a second copy for a moment. Opening a private file in another app or sharing one lets that app read it (and possibly keep a copy).
-- Browser: `blob:`/`data:` downloads can't be captured, tabs aren't restored after the process is killed, location and camera are always denied.
+- Browser: `blob:`/`data:` downloads can't be captured; location and camera are always denied.
 
 ## License
 

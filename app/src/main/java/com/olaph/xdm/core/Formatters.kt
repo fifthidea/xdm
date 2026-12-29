@@ -2,19 +2,27 @@ package com.olaph.xdm.core
 
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
 object Formatters {
+    private val UNITS = arrayOf("KB", "MB", "GB", "TB")
+    private val DATE_TIME = ThreadLocal.withInitial {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    }
+
     fun bytes(n: Long): String {
         if (n < 0) return "?"
         if (n < 1024) return "$n B"
-        val units = arrayOf("KB", "MB", "GB", "TB")
         var v = n.toDouble()
         var i = -1
-        while (v >= 1024 && i < units.lastIndex) {
+        while (v >= 1024 && i < UNITS.lastIndex) {
             v /= 1024; i++
         }
-        return String.format(Locale.US, if (v >= 100) "%.0f %s" else "%.1f %s", v, units[i])
+        return if (v >= 100.0) {
+            "${Math.round(v)} ${UNITS[i]}"
+        } else {
+            val tenths = Math.round(v * 10.0)
+            "${tenths / 10}.${tenths % 10} ${UNITS[i]}"
+        }
     }
 
     fun speed(bytesPerSecond: Long): String = "${bytes(bytesPerSecond)}/s"
@@ -27,6 +35,5 @@ object Formatters {
         else -> "${seconds / 86_400}d ${(seconds % 86_400) / 3600}h"
     }
 
-    fun dateTime(millis: Long): String =
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(millis))
+    fun dateTime(millis: Long): String = DATE_TIME.get()!!.format(Date(millis))
 }

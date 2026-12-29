@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -43,34 +44,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Bookmarks
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -230,6 +203,9 @@ private fun BrowserTabPage(vm: BrowserViewModel, tab: BrowserTab, onOpenSettings
     }
     vm.fullscreen?.let { FullscreenVideoHost(vm, it) }
     if (tab.mediaSheetOpen && vm.fullscreen == null) MediaSheet(vm, tab)
+    vm.grabbedLinks?.let { links ->
+        if (vm.fullscreen == null) GrabLinksSheet(vm, tab, links, onDismiss = vm::dismissGrabbedLinks)
+    }
     if (shieldOpen) AdShieldSheet(vm, tab) { shieldOpen = false }
     vm.linkMenu?.let { LinkMenu(vm, it) }
 }
@@ -414,17 +390,18 @@ private fun AddressBar(
     LaunchedEffect(editing) { if (editing) focus.requestFocus() }
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 when {
-                    tab.incognito -> Icons.Filled.VisibilityOff
-                    url == null || tab.showHome -> Icons.Filled.Search
-                    secure -> Icons.Filled.Lock
-                    else -> Icons.Filled.LockOpen
+                    tab.incognito -> XdmIcons.VisibilityOff
+                    url == null || tab.showHome -> XdmIcons.Search
+                    secure -> XdmIcons.Lock
+                    else -> XdmIcons.LockOpen
                 },
                 contentDescription = when {
                     secure -> "Secure connection (HTTPS)"
@@ -459,7 +436,7 @@ private fun AddressBar(
                             if (it.isFocused) hadFocus = true else if (hadFocus) { editing = false; hadFocus = false }
                         },
                 )
-                IconButton(onClick = { text = TextFieldValue("") }) { Icon(Icons.Filled.Close, "Clear") }
+                IconButton(onClick = { text = TextFieldValue("") }) { Icon(XdmIcons.Close, "Clear") }
             } else {
                 Column(
                     Modifier
@@ -493,7 +470,7 @@ private fun AddressBar(
                                 }
                             }) {
                                 Icon(
-                                    if (shieldActive) Icons.Filled.Shield else Icons.Outlined.Shield,
+                                    if (shieldActive) XdmIcons.Shield else XdmIcons.ShieldOutlined,
                                     contentDescription = if (shieldActive) "Ad blocker: ${tab.blockedCount} blocked" else "Ad blocker off for this site",
                                     tint = if (shieldActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -501,7 +478,7 @@ private fun AddressBar(
                         }
                     }
                     IconButton(onClick = onReloadOrStop) {
-                        if (tab.loading) Icon(Icons.Filled.Close, "Stop") else Icon(Icons.Filled.Refresh, "Reload")
+                        if (tab.loading) Icon(XdmIcons.Close, "Stop") else Icon(XdmIcons.Refresh, "Reload")
                     }
                 }
             }
@@ -533,9 +510,9 @@ private fun FindBar(vm: BrowserViewModel, tab: BrowserTab) {
         if (tab.findQuery.isNotEmpty()) {
             Text(if (tab.findCount == 0) "0/0" else "${tab.findIndex + 1}/${tab.findCount}", style = MaterialTheme.typography.bodySmall)
         }
-        IconButton(onClick = { vm.findNext(tab, false) }) { Icon(Icons.Filled.KeyboardArrowUp, "Previous match") }
-        IconButton(onClick = { vm.findNext(tab, true) }) { Icon(Icons.Filled.KeyboardArrowDown, "Next match") }
-        IconButton(onClick = { vm.closeFind(tab) }) { Icon(Icons.Filled.Close, "Close find") }
+        IconButton(onClick = { vm.findNext(tab, false) }) { Icon(XdmIcons.KeyboardArrowUp, "Previous match") }
+        IconButton(onClick = { vm.findNext(tab, true) }) { Icon(XdmIcons.KeyboardArrowDown, "Next match") }
+        IconButton(onClick = { vm.closeFind(tab) }) { Icon(XdmIcons.Close, "Close find") }
     }
 }
 
@@ -546,22 +523,22 @@ private fun BottomToolbar(vm: BrowserViewModel, tab: BrowserTab, onOpenSettings:
     var menuOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = vm::goBack, enabled = tab.canGoBack && !tab.showHome) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+            Icon(XdmIcons.ArrowBack, "Back")
         }
         IconButton(onClick = vm::goForward, enabled = tab.canGoForward && !tab.showHome) {
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, "Forward")
+            Icon(XdmIcons.ArrowForward, "Forward")
         }
-        IconButton(onClick = vm::goHome) { Icon(Icons.Filled.Home, "Home") }
+        IconButton(onClick = vm::goHome) { Icon(XdmIcons.Home, "Home") }
         IconButton(onClick = { vm.page = BrowserPage.TABS }) {
             Box(
                 Modifier.size(24.dp).border(BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface), RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(vm.tabs.size.toString(), style = MaterialTheme.typography.labelSmall)
+                Text(vm.tabs.size.toString(), style = MaterialTheme.typography.labelSmall.tabular())
             }
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
+            IconButton(onClick = { menuOpen = true }) { Icon(XdmIcons.MoreVert, "Menu") }
             BrowserMenu(vm, tab, expanded = menuOpen, onDismiss = { menuOpen = false }, onOpenSettings = onOpenSettings)
         }
     }
@@ -579,39 +556,42 @@ private fun BrowserMenu(vm: BrowserViewModel, tab: BrowserTab, expanded: Boolean
         DropdownMenuItem(
             text = { Text(label) },
             leadingIcon = { Icon(icon, null) },
-            trailingIcon = if (checked) ({ Icon(Icons.Filled.Check, null) }) else null,
+            trailingIcon = if (checked) ({ Icon(XdmIcons.Check, null) }) else null,
             enabled = enabled,
             onClick = { onDismiss(); action() },
         )
     }
 
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        item("New tab", Icons.Filled.Add) { vm.newTab() }
-        item("New incognito tab", Icons.Filled.VisibilityOff) { vm.newTab(incognito = true) }
+        item("New tab", XdmIcons.Add) { vm.newTab() }
+        item("New incognito tab", XdmIcons.VisibilityOff) { vm.newTab(incognito = true) }
         HorizontalDivider()
-        item(if (bookmarked) "Remove bookmark" else "Add bookmark", if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, enabled = pageUrl != null) {
+        item("Grab all links on page", XdmIcons.Checklist, enabled = pageUrl != null && !vm.grabbingLinks) {
+            vm.grabPageLinks(tab)
+        }
+        item(if (bookmarked) "Remove bookmark" else "Add bookmark", if (bookmarked) XdmIcons.Bookmark else XdmIcons.BookmarkBorder, enabled = pageUrl != null) {
             vm.toggleBookmark(tab)
         }
-        item("Bookmarks", Icons.Filled.Bookmarks) { vm.page = BrowserPage.BOOKMARKS }
-        item("History", Icons.Filled.History) { vm.page = BrowserPage.HISTORY }
+        item("Bookmarks", XdmIcons.Bookmarks) { vm.page = BrowserPage.BOOKMARKS }
+        item("History", XdmIcons.History) { vm.page = BrowserPage.HISTORY }
         HorizontalDivider()
-        item("Share page", Icons.Filled.Share, enabled = pageUrl != null) {
+        item("Share page", XdmIcons.Share, enabled = pageUrl != null) {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, pageUrl).putExtra(Intent.EXTRA_SUBJECT, tab.displayTitle)
             context.startActivity(Intent.createChooser(send, "Share page"))
         }
-        item("Copy link", Icons.Filled.ContentCopy, enabled = pageUrl != null) { copyToClipboard(context, pageUrl.orEmpty()) }
-        item("Open in external browser", Icons.AutoMirrored.Filled.OpenInNew, enabled = pageUrl != null) {
+        item("Copy link", XdmIcons.ContentCopy, enabled = pageUrl != null) { copyToClipboard(context, pageUrl.orEmpty()) }
+        item("Open in external browser", XdmIcons.OpenInNew, enabled = pageUrl != null) {
             openExternally(context, pageUrl.orEmpty())
         }
-        item("Desktop site", Icons.Filled.DesktopWindows, checked = tab.desktop) { vm.toggleDesktop(tab) }
+        item("Desktop site", XdmIcons.DesktopWindows, checked = tab.desktop) { vm.toggleDesktop(tab) }
         val siteAllowed = pageUrl != null && vm.isSiteAllowed(tab)
-        item("Allow ads on this site", Icons.Filled.Shield, enabled = pageUrl != null, checked = siteAllowed) {
+        item("Allow ads on this site", XdmIcons.Shield, enabled = pageUrl != null, checked = siteAllowed) {
             vm.setSiteAllowed(tab, !siteAllowed)
         }
-        item("Find in page", Icons.Filled.Search, enabled = pageUrl != null) { vm.startFind(tab) }
+        item("Find in page", XdmIcons.Search, enabled = pageUrl != null) { vm.startFind(tab) }
         HorizontalDivider()
-        item("Settings", Icons.Filled.Settings) { onOpenSettings() }
+        item("Settings", XdmIcons.Settings) { onOpenSettings() }
     }
 }
 

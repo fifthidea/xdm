@@ -43,8 +43,33 @@ class DomainConstraint(
         return !hasIncludes
     }
 
-    private fun hit(sorted: Array<String>, host: String, start: Int): Boolean =
-        sorted.binarySearch(if (start == 0) host else host.substring(start)) >= 0
+    /** Binary search comparing against the suffix of [host] starting at [start] with zero substring allocation. */
+    private fun hit(sorted: Array<String>, host: String, start: Int): Boolean {
+        var lo = 0
+        var hi = sorted.size - 1
+        val hLen = host.length - start
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val s = sorted[mid]
+            val cmp = compareToSlice(s, host, start, hLen)
+            when {
+                cmp < 0 -> lo = mid + 1
+                cmp > 0 -> hi = mid - 1
+                else -> return true
+            }
+        }
+        return false
+    }
+
+    private fun compareToSlice(a: String, host: String, start: Int, hLen: Int): Int {
+        val aLen = a.length
+        val lim = if (aLen < hLen) aLen else hLen
+        for (i in 0 until lim) {
+            val diff = a[i].code - host[start + i].code
+            if (diff != 0) return diff
+        }
+        return aLen - hLen
+    }
 
     companion object {
         /**
