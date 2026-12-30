@@ -27,6 +27,7 @@ jobs:
       - name: Check upstream tags, merge, create release, and start APK build
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -71,7 +72,7 @@ jobs:
             ' |
             sort -V -k1,1 |
             tail -n 1 |
-            cut -f 2- || true
+            cut -f 2-
           )"
           LOCAL_VERSION="${LOCAL_RELEASE_TAG#v}"
 
