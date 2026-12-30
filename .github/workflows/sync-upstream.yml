@@ -35,7 +35,10 @@ jobs:
 
           git remote add upstream https://github.com/itsolaph/xdm.git
           git fetch origin main
-          git fetch upstream --tags
+
+          # Fetch only version tags (v*) and ignore CI tags such as ci-success.
+          git fetch --no-tags upstream 'refs/tags/v*:refs/tags/v*'
+
           git checkout -B main origin/main
 
           # Only consider stable tags such as v0.9.0 (not ci-success or beta tags).
