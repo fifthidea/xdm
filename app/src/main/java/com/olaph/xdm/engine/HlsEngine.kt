@@ -11,9 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -41,6 +39,8 @@ class HlsRequest(
     val output: File,
     val concurrency: Int,
     val headers: Map<String, String> = emptyMap(),
+    /** Raw `#EXTM3U` text when the playlist was captured from page memory (`blob:`) and cannot be fetched over HTTP. */
+    val inlinePlaylist: String? = null,
 )
 
 class HlsProgress(
@@ -91,6 +91,7 @@ class HlsEngine(
         val key: HlsKey?,
         val sequence: Long,
         val isSegment: Boolean,
+        val durationMicros: Long = 0L,
     )
 
     suspend fun download(request: HlsRequest, onProgress: suspend (HlsProgress) -> Unit = {}): HlsResult {
@@ -109,19 +110,40 @@ class HlsEngine(
         val jobs = ArrayList<Job>()
         inits.forEach { (id, m) -> jobs += Job(initFiles.getValue(id), m.uri, m.byteRange, m.key, 0, isSegment = false) }
         val segmentJobs = playlist.segments.map { s ->
-            Job(File(dir, "%06d.seg".format(s.index)), s.uri, s.byteRange, s.key, s.sequence, isSegment = true)
+            Job(
+                File(dir, "%06d.seg".format(s.index)),
+                s.uri,
+                s.byteRange,
+                s.key,
+                s.sequence,
+                isSegment = true,
+                durationMicros = (s.duration * 1_000_000.0).toLong().coerceAtLeast(0L),
+            )
         }
         jobs += segmentJobs
 
+        val exactByteRangeTotal = playlist.exactByteRangeSize()
+        val totalDurationMicros = segmentJobs.sumOf { it.durationMicros }
         val doneCount = AtomicInteger(segmentJobs.count { it.file.exists() })
         val doneBytes = AtomicLong(segmentJobs.filter { it.file.exists() }.sumOf { it.file.length() })
+        val doneDurationMicros = AtomicLong(segmentJobs.filter { it.file.exists() }.sumOf { it.durationMicros })
         val inflight = AtomicLong()
         val total = segmentJobs.size
 
         fun snapshot(): HlsProgress {
             val d = doneCount.get()
             val b = doneBytes.get()
-            return HlsProgress(d, total, b + inflight.get(), if (d > 0) b * total / d else -1)
+            val curBytes = b + inflight.get()
+            val doneDur = doneDurationMicros.get()
+            val est = when {
+                exactByteRangeTotal > 0L -> exactByteRangeTotal
+                d == total && total > 0 -> b
+                d > 0 && totalDurationMicros > 0L && doneDur > 0L ->
+                    ((b.toDouble() * totalDurationMicros) / doneDur).toLong().coerceAtLeast(curBytes)
+                d > 0 -> (b * total / d).coerceAtLeast(curBytes)
+                else -> -1L
+            }
+            return HlsProgress(d, total, curBytes, est)
         }
         onProgress(snapshot())
 
@@ -135,14 +157,21 @@ class HlsEngine(
                     }
                 }
                 try {
-                    val gate = Semaphore(request.concurrency.coerceIn(1, 32))
-                    jobs.map { job ->
+                    // Fixed-size worker pool instead of one coroutine per segment: bounds coroutine overhead on
+                    // long streams and keeps segment pickup strictly ordered (important for concurrency=1 resume).
+                    val workers = min(request.concurrency.coerceIn(1, 32), jobs.size.coerceAtLeast(1))
+                    val cursor = AtomicInteger(0)
+                    List(workers) {
                         async {
-                            gate.withPermit {
+                            while (true) {
+                                val idx = cursor.getAndIncrement()
+                                if (idx >= jobs.size) break
+                                val job = jobs[idx]
                                 if (!job.file.exists()) {
                                     val size = fetch(request, job, keys, inflight)
                                     if (job.isSegment) {
                                         doneBytes.addAndGet(size)
+                                        doneDurationMicros.addAndGet(job.durationMicros)
                                         doneCount.incrementAndGet()
                                     }
                                 }
@@ -167,8 +196,10 @@ class HlsEngine(
 
     private suspend fun loadMediaPlaylist(request: HlsRequest): MediaPlaylist {
         var url = request.playlistUrl
+        var inline = request.inlinePlaylist
         repeat(3) {
-            val text = withRetry { fetchBytes(url, request, MAX_PLAYLIST_BYTES).toString(Charsets.UTF_8) }
+            val text = inline?.also { inline = null }
+                ?: withRetry { fetchBytes(url, request, MAX_PLAYLIST_BYTES).toString(Charsets.UTF_8) }
             val parsed = try {
                 M3u8.parse(text, url)
             } catch (e: M3u8Exception) {
@@ -222,16 +253,6 @@ class HlsEngine(
         }
         // A pause or crash can leave half-written segments behind; they are simply fetched again.
         dir.listFiles { f -> f.name.endsWith(".tmp") }?.forEach { it.delete() }
-    }
-
-    private fun signatureOf(p: MediaPlaylist): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        for (s in p.segments) {
-            md.update(s.uri.substringBefore('?').toByteArray())
-            md.update(s.byteRange?.let { "@${it.offset}+${it.length}" }.orEmpty().toByteArray())
-            md.update('\n'.code.toByte())
-        }
-        return "segments=${p.segments.size}\nsha256=" + md.digest().joinToString("") { "%02x".format(it) } + "\n"
     }
 
     // ---- one segment ----
@@ -297,15 +318,30 @@ class HlsEngine(
                     remaining = range.length
                 }
                 val buf = ByteArray(BUFFER_SIZE)
+                var cipherOut = if (cipher != null) ByteArray(BUFFER_SIZE + 32) else null
                 var size = 0L
                 tmp.parentFile?.mkdirs()
-                tmp.outputStream().use { out ->
+                tmp.outputStream().buffered(BUFFER_SIZE).use { out ->
                     while (remaining > 0) {
                         val n = input.read(buf, 0, min(limiter.maxChunk(buf.size).toLong(), remaining).toInt())
                         if (n < 0) break
                         remaining -= n
-                        val chunk = if (cipher != null) cipher.update(buf, 0, n) else buf.copyOf(n)
-                        if (chunk != null && chunk.isNotEmpty()) { out.write(chunk); size += chunk.size }
+                        if (cipher == null) {
+                            out.write(buf, 0, n)
+                            size += n
+                        } else {
+                            val needed = cipher.getOutputSize(n)
+                            var dest = cipherOut!!
+                            if (dest.size < needed) {
+                                dest = ByteArray(needed)
+                                cipherOut = dest
+                            }
+                            val dec = cipher.update(buf, 0, n, dest, 0)
+                            if (dec > 0) {
+                                out.write(dest, 0, dec)
+                                size += dec
+                            }
+                        }
                         count(n.toLong())
                         limiter.acquire(n)
                     }
@@ -424,8 +460,22 @@ class HlsEngine(
         }
     }
 
-    private companion object {
-        const val BUFFER_SIZE = 64 * 1024
-        const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+    companion object {
+        private const val BUFFER_SIZE = 128 * 1024
+        private const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+
+        /**
+         * Stable identity of a media playlist's segments (paths and byte ranges without query strings):
+         * signed URLs change between sessions, the underlying segment paths do not.
+         */
+        fun signatureOf(p: MediaPlaylist): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            for (s in p.segments) {
+                md.update(s.uri.substringBefore('?').toByteArray())
+                md.update(s.byteRange?.let { "@${it.offset}+${it.length}" }.orEmpty().toByteArray())
+                md.update('\n'.code.toByte())
+            }
+            return "segments=${p.segments.size}\nsha256=" + md.digest().joinToString("") { "%02x".format(it) } + "\n"
+        }
     }
 }

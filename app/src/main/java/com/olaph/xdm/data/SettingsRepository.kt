@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemeMode { SYSTEM, LIGHT, DARK, AMOLED }
 
 /** How long the private folder stays unlocked after XDM goes to the background. */
 enum class AutoLockDelay(val label: String, val millis: Long) {
@@ -72,6 +72,14 @@ data class AppSettings(
     val batteryCardDismissed: Boolean = false,
     /** A plain download that fails with an expired link (HTTP 403/410) gets a new one from its page, in the background. */
     val autoRefreshLinks: Boolean = true,
+    /** Use Android 12+ Material You wallpaper colors; when off, XDM's curated ocean-blue palette is used. */
+    val useDynamicColor: Boolean = true,
+    /** Preferred sort order of the Downloads list ([com.olaph.xdm.core.DownloadSort] name). */
+    val downloadSort: String = "NEWEST",
+    /** Reopen non-incognito browser tabs after the app restarts. */
+    val restoreTabs: Boolean = true,
+    /** Saved non-incognito browser tab URLs for session restore (never includes incognito tabs). */
+    val savedTabUrls: List<String> = emptyList(),
 ) {
     val schedule: SchedulePlan get() = SchedulePlan(scheduleEnabled, scheduleStartMinute, scheduleEndMinute, scheduleOnlyCharging)
     val saveTarget: SaveTarget get() = SaveTarget(saveTreeUri, sortByType)
@@ -120,6 +128,10 @@ class SettingsRepository(private val context: Context) : SettingsSource {
         val saveFolderWarning = booleanPreferencesKey("save_folder_warning")
         val batteryCardDismissed = booleanPreferencesKey("battery_card_dismissed")
         val autoRefreshLinks = booleanPreferencesKey("auto_refresh_links")
+        val useDynamicColor = booleanPreferencesKey("use_dynamic_color")
+        val downloadSort = stringPreferencesKey("download_sort")
+        val restoreTabs = booleanPreferencesKey("restore_tabs")
+        val savedTabUrls = stringPreferencesKey("saved_tab_urls")
     }
 
     override val flow: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -151,6 +163,10 @@ class SettingsRepository(private val context: Context) : SettingsSource {
             saveFolderWarning = p[Keys.saveFolderWarning] ?: d.saveFolderWarning,
             batteryCardDismissed = p[Keys.batteryCardDismissed] ?: d.batteryCardDismissed,
             autoRefreshLinks = p[Keys.autoRefreshLinks] ?: d.autoRefreshLinks,
+            useDynamicColor = p[Keys.useDynamicColor] ?: d.useDynamicColor,
+            downloadSort = p[Keys.downloadSort]?.takeIf { it.isNotBlank() } ?: d.downloadSort,
+            restoreTabs = p[Keys.restoreTabs] ?: d.restoreTabs,
+            savedTabUrls = p[Keys.savedTabUrls]?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(MAX_SAVED_TABS)?.toList() ?: emptyList(),
         )
     }
 
@@ -181,6 +197,16 @@ class SettingsRepository(private val context: Context) : SettingsSource {
     suspend fun setSaveFolderWarning(v: Boolean) = context.dataStore.edit { it[Keys.saveFolderWarning] = v }
     suspend fun setBatteryCardDismissed(v: Boolean) = context.dataStore.edit { it[Keys.batteryCardDismissed] = v }
     suspend fun setAutoRefreshLinks(v: Boolean) = context.dataStore.edit { it[Keys.autoRefreshLinks] = v }
+    suspend fun setUseDynamicColor(v: Boolean) = context.dataStore.edit { it[Keys.useDynamicColor] = v }
+    suspend fun setDownloadSort(v: String) = context.dataStore.edit { it[Keys.downloadSort] = v }
+    suspend fun setRestoreTabs(v: Boolean) = context.dataStore.edit {
+        it[Keys.restoreTabs] = v
+        if (!v) it.remove(Keys.savedTabUrls)
+    }
+    suspend fun setSavedTabUrls(urls: List<String>) = context.dataStore.edit {
+        val clean = urls.map { u -> u.trim() }.filter { u -> u.isNotEmpty() }.take(MAX_SAVED_TABS)
+        if (clean.isEmpty()) it.remove(Keys.savedTabUrls) else it[Keys.savedTabUrls] = clean.joinToString("\n")
+    }
 
     /** A new folder (or null for Download/XDM) clears a pending "folder unavailable" warning. */
     suspend fun setSaveTreeUri(uri: String?) = context.dataStore.edit {
@@ -201,5 +227,6 @@ class SettingsRepository(private val context: Context) : SettingsSource {
 
     private companion object {
         const val MINUTES_PER_DAY = 24 * 60
+        const val MAX_SAVED_TABS = 20
     }
 }

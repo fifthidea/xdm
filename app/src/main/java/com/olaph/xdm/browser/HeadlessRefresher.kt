@@ -21,15 +21,21 @@ import com.olaph.xdm.adblock.BlockedResponse
 import com.olaph.xdm.adblock.RequestAction
 import com.olaph.xdm.adblock.filters.PageContext
 import com.olaph.xdm.adblock.filters.RequestTypeInference
+import com.olaph.xdm.core.HlsRefreshMatcher
 import com.olaph.xdm.core.LinkFinder
 import com.olaph.xdm.core.RefreshMatcher
 import com.olaph.xdm.core.RefreshOutcome
 import com.olaph.xdm.core.RefreshTarget
 import com.olaph.xdm.engine.DownloadHeaders
+import com.olaph.xdm.engine.M3u8
+import com.olaph.xdm.engine.MasterPlaylist
+import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.ProbeResult
 import com.olaph.xdm.engine.UrlUtils
 import com.olaph.xdm.media.MediaClassifier
 import com.olaph.xdm.media.MediaCollector
+import com.olaph.xdm.media.MediaProbe
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -53,11 +59,15 @@ import java.io.ByteArrayInputStream
 class HeadlessRefresher(
     private val app: Application,
     private val adBlocker: AdBlocker,
+    httpClient: OkHttpClient = OkHttpClient(),
+    private val onBeforeLoad: () -> Unit = {},
     private val probe: suspend (url: String, headers: Map<String, String>) -> ProbeResult,
 ) : LinkFinder {
     private val probeGate = Semaphore(3)
+    private val mediaProbe = MediaProbe(httpClient)
 
     override suspend fun find(page: String, target: RefreshTarget): RefreshOutcome = withContext(Dispatchers.Main) {
+        onBeforeLoad()
         val session = try {
             Session(page, target)
         } catch (e: CancellationException) {
@@ -74,12 +84,16 @@ class HeadlessRefresher(
 
     /** One WebView, one page. Everything but the network callbacks runs on the main thread. */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature") // the document-start script is guarded by documentStartSupported
-    private inner class Session(private val startUrl: String, target: RefreshTarget) {
+    private inner class Session(private val startUrl: String, private val target: RefreshTarget) {
         private val handler = Handler(Looper.getMainLooper())
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         private val result = CompletableDeferred<RefreshOutcome>()
         private val collector = MediaCollector().also { it.reset(startUrl) }
         private val matcher = RefreshMatcher(target) { url, headers -> probeGate.withPermit { probe(url, headers) } }
+        private val hlsMatcher = HlsRefreshMatcher(target) { url, headers ->
+            val ua = headers["User-Agent"].orEmpty()
+            probeGate.withPermit { mediaProbe.fetchPlaylistText(url, ua, headers) }
+        }
 
         @Volatile private var pageUrl: String = startUrl
         @Volatile private var context: PageContext? = null
@@ -116,6 +130,7 @@ class HeadlessRefresher(
                     mediaSink = { url, _ -> if (!blocked(url)) offer(url, null) },
                     playSink = {},
                     touchSink = {},
+                    manifestSink = { text, baseUrl -> if (target.isHls && !blocked(baseUrl)) verifyInlineHls(text, baseUrl) },
                 ),
                 MediaScript.BRIDGE_NAME,
             )
@@ -149,10 +164,45 @@ class HeadlessRefresher(
         /** A request or DOM URL that might be the video: classified like the browser does, then checked. */
         private fun offer(url: String, referer: String?) {
             val c = collector.offer(url, referer ?: pageUrl) ?: return
+            if (target.isHls) {
+                if (c.kind != MediaClassifier.Kind.HLS && c.kind != MediaClassifier.Kind.UNKNOWN_MEDIA) return
+                verifyRemoteHls(c.url, c.referer)
+                return
+            }
             if (c.kind != MediaClassifier.Kind.VIDEO_FILE && c.kind != MediaClassifier.Kind.AUDIO_FILE &&
                 c.kind != MediaClassifier.Kind.UNKNOWN_MEDIA
             ) return
             verify(c.url, c.referer, userAgent = null)
+        }
+
+        private fun verifyInlineHls(text: String, baseUrl: String) {
+            scope.launch {
+                val ua = webView.settings.userAgentString
+                val headers = DownloadHeaders.fromBrowser(CookieManager.getInstance().getCookie(baseUrl), ua, baseUrl, withOrigin = true)
+                val firstTarget = withContext(Dispatchers.IO) {
+                    runCatching {
+                        when (val p = M3u8.parse(text, baseUrl)) {
+                            is MediaPlaylist -> p.segments.firstOrNull()?.uri
+                            is MasterPlaylist -> p.variants.firstOrNull()?.uri
+                        }
+                    }.getOrNull()
+                }
+                if (firstTarget != null && blocked(firstTarget)) return@launch
+                val matched = withContext(Dispatchers.IO) { hlsMatcher.checkInline(text, baseUrl, headers) } ?: return@launch
+                val page = pageUrl.takeIf { UrlUtils.isHttpUrl(it) } ?: startUrl
+                result.complete(RefreshOutcome.FoundHls(matched.url, headers, page, matched.inlineManifest, matched.signature))
+            }
+        }
+
+        private fun verifyRemoteHls(url: String, referer: String?) {
+            scope.launch {
+                val ua = webView.settings.userAgentString
+                val headers = DownloadHeaders.fromBrowser(CookieManager.getInstance().getCookie(url), ua, referer ?: pageUrl, withOrigin = true)
+                val matched = withContext(Dispatchers.IO) { hlsMatcher.checkUrl(url, headers) } ?: return@launch
+                val page = pageUrl.takeIf { UrlUtils.isHttpUrl(it) } ?: startUrl
+                val finalHeaders = DownloadHeaders.fromBrowser(CookieManager.getInstance().getCookie(matched.url), ua, referer ?: pageUrl, withOrigin = true)
+                result.complete(RefreshOutcome.FoundHls(matched.url, finalHeaders, page, matched.inlineManifest, matched.signature))
+            }
         }
 
         private fun verify(url: String, referer: String?, userAgent: String?) {

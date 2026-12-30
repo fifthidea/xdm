@@ -513,4 +513,94 @@ class HlsEngineTest {
         withTimeout(20_000) { job.await() }
         assertArrayEquals(concat(segs), req.output.readBytes())
     }
+
+    @Test fun inlinePlaylistDownloadsSegmentsWithoutFetchingThePlaylistUrl() = runBlocking {
+        val (segs, pl) = plainStream(6, dir = "/cdn")
+        val absPlaylist = buildString {
+            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n")
+            segs.indices.forEach { append("#EXTINF:4.0,\n").append(base("/cdn/seg$it.ts?tok=$it")).append("\n") }
+            append("#EXT-X-ENDLIST\n")
+        }
+        // The embed URL itself returns 404/HTML — the engine must never GET it.
+        val req = HlsRequest(
+            id = 99,
+            playlistUrl = base("/embed/video-1"),
+            userAgent = "test-agent",
+            workDir = File(tmp.root, "inline-work"),
+            output = File(tmp.root, "inline.out"),
+            concurrency = 3,
+            headers = mapOf("Referer" to base("/embed/video-1"), "Origin" to base("/").trimEnd('/')),
+            inlinePlaylist = absPlaylist,
+        )
+        val result = engine().download(req)
+        assertEquals(0, hits("/embed/video-1"))
+        assertEquals(6, result.segments)
+        assertArrayEquals(concat(segs), req.output.readBytes())
+        assertTrue(seen.all { it.getHeader("Referer") == base("/embed/video-1") })
+    }
+
+    @Test fun unevenSegmentDurationsUseDurationWeightedSizeEstimate() = runBlocking {
+        // Segment 0 is a short 2s chunk (20 KB = 10 KB/s); segments 1..4 are 10s chunks (100 KB each = 10 KB/s).
+        // Total duration = 42s, real total bytes = 420 KB.
+        // Old segment-count estimate after seg 0 would have been 20 KB * 5 = 100 KB; duration-weighted gives 420 KB!
+        val seg0 = bytes(20_000, 1)
+        val rest = (1..4).map { bytes(100_000, it.toLong() + 1) }
+        val allowSeg1 = java.util.concurrent.CountDownLatch(1)
+        routes["/uneven/seg0.ts"] = { body(seg0) }
+        routes["/uneven/seg1.ts"] = {
+            allowSeg1.await(10, TimeUnit.SECONDS)
+            body(rest[0])
+        }
+        rest.drop(1).forEachIndexed { idx, data ->
+            routes["/uneven/seg${idx + 2}.ts"] = { body(data) }
+        }
+        val pl = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:10
+            #EXTINF:2.0,
+            seg0.ts
+            #EXTINF:10.0,
+            seg1.ts
+            #EXTINF:10.0,
+            seg2.ts
+            #EXTINF:10.0,
+            seg3.ts
+            #EXTINF:10.0,
+            seg4.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        routes["/uneven/index.m3u8"] = { text(pl) }
+
+        val progress = CopyOnWriteArrayList<HlsProgress>()
+        val result = engine().download(request("/uneven/index.m3u8", name = "uneven", concurrency = 1)) {
+            progress += it
+            if (it.segmentsDone >= 1) allowSeg1.countDown()
+        }
+        assertEquals(420_000L, result.totalBytes)
+        val afterFirst = progress.firstOrNull { it.segmentsDone == 1 }
+        assertTrue("captured progress after first segment", afterFirst != null)
+        assertEquals(420_000L, afterFirst!!.estimatedTotalBytes)
+    }
+
+    @Test fun byteRangePlaylistReportsExactTotalBytesImmediately() = runBlocking {
+        val blob = bytes(120_000, 42)
+        routes["/br/data.ts"] = { body(blob) }
+        val pl = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:4
+            #EXTINF:4.0,
+            #EXT-X-BYTERANGE:50000@0
+            data.ts
+            #EXTINF:4.0,
+            #EXT-X-BYTERANGE:70000@50000
+            data.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        routes["/br/index.m3u8"] = { text(pl) }
+
+        val progress = CopyOnWriteArrayList<HlsProgress>()
+        val result = engine().download(request("/br/index.m3u8", name = "br", concurrency = 1)) { progress += it }
+        assertEquals(120_000L, result.totalBytes)
+        assertEquals("exact total known before segment 0 finishes", 120_000L, progress.first().estimatedTotalBytes)
+    }
 }

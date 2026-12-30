@@ -14,9 +14,18 @@ import com.olaph.xdm.adblock.FilterListsInfo
 import com.olaph.xdm.adblock.PopupMode
 import com.olaph.xdm.adblock.UpdateState
 import com.olaph.xdm.core.AppliedLink
+import com.olaph.xdm.core.BatchUrlItem
+import com.olaph.xdm.core.BatchUrlKind
+import com.olaph.xdm.core.CategoryFilter
+import com.olaph.xdm.core.ChecksumCalculator
+import com.olaph.xdm.core.ConvertResult
 import com.olaph.xdm.core.DeleteProgress
 import com.olaph.xdm.core.DeleteReport
 import com.olaph.xdm.core.DeleteTarget
+import com.olaph.xdm.core.DownloadListQuery
+import com.olaph.xdm.core.DownloadSort
+import com.olaph.xdm.core.DownloadStats
+import com.olaph.xdm.core.HashAlgorithm
 import com.olaph.xdm.core.Hold
 import com.olaph.xdm.core.LinkCheck
 import com.olaph.xdm.core.LinkRefresh
@@ -25,6 +34,7 @@ import com.olaph.xdm.core.MoveResult
 import com.olaph.xdm.core.PendingDownload
 import com.olaph.xdm.core.RunGate
 import com.olaph.xdm.data.AutoLockDelay
+import com.olaph.xdm.data.DownloadKind
 import com.olaph.xdm.crash.TestReportResult
 import com.olaph.xdm.engine.SearchEngine
 import com.olaph.xdm.data.AppSettings
@@ -37,6 +47,7 @@ import com.olaph.xdm.engine.UrlUtils
 import com.olaph.xdm.youtube.YoutubeLink
 import com.olaph.xdm.youtube.YoutubeQuality
 import com.olaph.xdm.youtube.YoutubeUrls
+import com.olaph.xdm.youtube.YtPlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -109,6 +120,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         combine(container.dao.observeAll(), manager.live) { list, live ->
             list.filter { !it.isPrivate }.map { DownloadItem(it, live[it.id]) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Live throughput history (last 48 samples) per running download, for the detail speed sparkline. */
+    val speedHistory: StateFlow<Map<Long, List<Long>>> = manager.speedHistory
+
+    /** Aggregate stats across public downloads (live speed, completed bytes, counts). */
+    val stats: StateFlow<DownloadStats> =
+        combine(container.dao.observeAll(), manager.live) { list, live ->
+            DownloadListQuery.computeStats(list.filter { !it.isPrivate }) { id -> live[id]?.bytesPerSecond ?: 0L }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadStats())
+
+    /** Search query & category filter for the Downloads screen. */
+    val searchQuery = MutableStateFlow("")
+    val categoryFilter = MutableStateFlow(CategoryFilter.ALL)
+
+    fun setSearchQuery(q: String) { searchQuery.value = q }
+    fun setCategoryFilter(c: CategoryFilter) { categoryFilter.value = c }
 
     /** False until a PIN exists: nothing can be made private before the folder can be locked. */
     val vaultReady: StateFlow<Boolean> =
@@ -191,11 +218,92 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pause(id: Long) = manager.pause(id)
     fun resume(id: Long) = manager.resume(id)
+    fun startNow(id: Long) = manager.startNow(id)
     fun cancel(id: Long) = manager.cancel(id)
     fun retry(id: Long) = manager.retry(id)
+    fun retryAllFailed() = manager.retryAllFailed()
     fun delete(id: Long, deleteFile: Boolean) = deleteDownloads(listOf(id), deleteFile)
     fun pauseAll() = manager.pauseAll()
     fun resumeAll() = manager.resumeAll()
+
+    /** Renames a completed public download on disk and in the list. */
+    fun renameDownload(d: DownloadEntity, newName: String) {
+        container.scope.launch {
+            val renamed = manager.renamePublic(d.id, newName)
+            if (renamed != null) {
+                Thumbnails.forget(getApplication(), listOf(d.id))
+                _events.send(Event.Message("Renamed to $renamed"))
+            } else {
+                _events.send(Event.Message("Could not rename file"))
+            }
+        }
+    }
+
+    /** Converts a completed `.ts` download to `.mp4` on demand (stream copy, no re-encoding). */
+    fun convertTsToMp4(d: DownloadEntity) {
+        container.scope.launch {
+            _events.send(Event.Message("Converting ${d.fileName} to MP4…"))
+            when (val r = manager.convertTsToMp4(d.id)) {
+                is ConvertResult.Converted -> {
+                    Thumbnails.forget(getApplication(), listOf(d.id))
+                    _events.send(Event.Message("Converted to ${r.fileName}"))
+                }
+                is ConvertResult.Failed -> _events.send(Event.Message("Conversion failed: ${r.reason}"))
+            }
+        }
+    }
+
+    /** Computes a cryptographic hash (SHA-256 / MD5 / SHA-1) of a completed download in the IO dispatcher. */
+    suspend fun computeChecksum(
+        d: DownloadEntity,
+        algorithm: HashAlgorithm,
+        onProgress: (read: Long, total: Long) -> Unit = { _, _ -> },
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val location = d.savedLocation ?: error("File location is unavailable")
+            val stream = if (d.isPrivate) container.vault.open(location) else container.fileSaver.open(location)
+            ChecksumCalculator.compute(stream, algorithm, d.totalBytes, onProgress)
+        }
+    }
+
+    /** Adds multiple URLs from Batch Import in one action. Returns count added. */
+    suspend fun addBatch(
+        items: List<BatchUrlItem>,
+        connections: Int,
+        startNow: Boolean,
+        isPrivate: Boolean,
+        headers: Map<String, String> = emptyMap(),
+    ): Int {
+        val priv = isPrivate && vaultReady.value
+        val ytQuality = settings.value.youtubeQuality.takeIf { it != YoutubeQuality.ASK } ?: YoutubeQuality.P720
+        var added = 0
+        for (item in items) {
+            when (item.kind) {
+                BatchUrlKind.HTTP -> {
+                    manager.add(item.url, item.suggestedName, connections, startNow, headers = headers, kind = DownloadKind.HTTP, isPrivate = priv)
+                    added++
+                }
+                BatchUrlKind.HLS -> {
+                    manager.add(item.url, item.suggestedName, connections, startNow, headers = headers, kind = DownloadKind.HLS, isPrivate = priv)
+                    added++
+                }
+                BatchUrlKind.YOUTUBE_VIDEO -> {
+                    val v = item.youtubeLink as? YoutubeLink.Video ?: continue
+                    manager.addYoutube(YtPlan.deferred(v.id, ytQuality), item.suggestedName, startNow, connections, isPrivate = priv)
+                    added++
+                }
+                BatchUrlKind.YOUTUBE_PLAYLIST -> {
+                    // Playlists need full expansion; queue via the first link or skip if not a single video.
+                    continue
+                }
+            }
+        }
+        return added
+    }
+
+    fun emitMessage(text: String) {
+        viewModelScope.launch { _events.send(Event.Message(text)) }
+    }
 
     // ---- selection and bulk delete ----
 
@@ -382,8 +490,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The download whose page the browser should open to capture a fresh link; consumed by the root screen. */
-    val linkRefreshRequest = MutableStateFlow<DownloadEntity?>(null)
+/** A download whose page the browser should open to capture a fresh link or HLS playlist. */
+data class LinkRefreshRequest(val download: DownloadEntity, val hlsSignature: String? = null)
+
+/** The download whose page the browser should open to capture a fresh link; consumed by the root screen. */
+    val linkRefreshRequest = MutableStateFlow<LinkRefreshRequest?>(null)
 
     /** "Refresh link": opens the download's page in the browser in refresh mode (if it can be refreshed from there). */
     fun requestLinkRefresh(id: Long) {
@@ -392,7 +503,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (d == null || !LinkRefresh.canRefreshFromPage(d)) {
                 _events.send(Event.Message("This download can't be refreshed from its page."))
             } else {
-                linkRefreshRequest.value = d
+                val sig = if (d.isHls) withContext(Dispatchers.IO) { manager.hlsPlanSignature(d.id) } else null
+                linkRefreshRequest.value = LinkRefreshRequest(d, sig)
             }
         }
     }
@@ -438,6 +550,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Swaps an HLS download's playlist/headers with a fresh capture and resumes from segments already on disk. */
+    fun applyRefreshedHlsLink(id: Long, capture: PendingDownload) {
+        container.scope.launch {
+            val ok = manager.replaceHlsLink(id, capture.url, capture.headers, capture.pageUrl, capture.inlineManifest)
+            if (ok) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(getApplication(), "Link refreshed, resuming", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                _events.send(Event.Message("The stream link could not be replaced."))
+            }
+        }
+    }
+
     /** Accepts the link in [replacement]; [restart] throws the old bytes away. Runs in the app scope. */
     fun confirmReplacement(restart: Boolean) {
         val offer = replacement.value ?: return
@@ -462,6 +588,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setWifiOnly(v: Boolean) = viewModelScope.launch { container.settings.setWifiOnly(v) }
     fun setResumeAfterRestart(v: Boolean) = viewModelScope.launch { container.settings.setResumeAfterRestart(v) }
     fun setTheme(v: ThemeMode) = viewModelScope.launch { container.settings.setTheme(v) }
+    fun setUseDynamicColor(v: Boolean) = viewModelScope.launch { container.settings.setUseDynamicColor(v) }
+    fun setDownloadSort(v: DownloadSort) = viewModelScope.launch { container.settings.setDownloadSort(v.name) }
+    fun setRestoreTabs(v: Boolean) = viewModelScope.launch { container.settings.setRestoreTabs(v) }
     fun setUserAgent(v: String) = viewModelScope.launch { container.settings.setUserAgent(v) }
     fun setSearchEngine(v: SearchEngine) = viewModelScope.launch { container.settings.setSearchEngine(v) }
     fun setInterceptDownloads(v: Boolean) = viewModelScope.launch { container.settings.setInterceptDownloads(v) }

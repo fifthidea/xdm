@@ -1,5 +1,6 @@
 package com.olaph.xdm.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -17,10 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -43,7 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,24 +60,39 @@ fun MediaButton(vm: BrowserViewModel, tab: BrowserTab, modifier: Modifier = Modi
     // On a YouTube video, Shorts or playlist page the button opens the YouTube sheet (the page's own player requests
     // are not sniffed). Home, search and channel pages stay quiet.
     if (vm.isYoutube(tab)) {
-        if (!YoutubeUrls.isDownloadablePage(tab.url)) return
-        FloatingActionButton(onClick = { vm.openYoutube(tab) }, modifier = modifier) {
-            Icon(Icons.Filled.Download, "Download this YouTube video")
+        AnimatedVisibility(
+            visible = YoutubeUrls.isDownloadablePage(tab.url),
+            enter = XdmMotion.fabEnter,
+            exit = XdmMotion.fabExit,
+            modifier = modifier,
+        ) {
+            FloatingActionButton(onClick = { vm.openYoutube(tab) }) {
+                Icon(XdmIcons.Download, "Download this YouTube video")
+            }
         }
         return
     }
-    if (count == 0) return
 
     val scale = remember { Animatable(1f) }
     LaunchedEffect(tab.mediaPulse) {
         if (tab.mediaPulse > 0) {
-            scale.animateTo(1.3f, tween(160))
-            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+            scale.animateTo(1.24f, tween(140))
+            scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
         }
     }
-    FloatingActionButton(onClick = { tab.mediaSheetOpen = true }, modifier = modifier.scale(scale.value)) {
-        BadgedBox(badge = { Badge { Text(count.toString()) } }) {
-            Icon(Icons.Filled.Download, "Download video ($count found)")
+    AnimatedVisibility(
+        visible = count > 0,
+        enter = XdmMotion.fabEnter,
+        exit = XdmMotion.fabExit,
+        modifier = modifier,
+    ) {
+        FloatingActionButton(
+            onClick = { tab.mediaSheetOpen = true },
+            modifier = Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+        ) {
+            BadgedBox(badge = { Badge { Text(count.toString()) } }) {
+                Icon(XdmIcons.Download, "Download video ($count found)")
+            }
         }
     }
 }
@@ -209,7 +221,7 @@ private fun OptionRow(media: DetectedMedia, option: MediaOption, onPick: (MediaO
                 )
             }
         }
-        if (enabled) Icon(Icons.Filled.Download, null, tint = MaterialTheme.colorScheme.primary)
+        if (enabled) Icon(XdmIcons.Download, null, tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -231,7 +243,7 @@ private fun TypeChip(label: String) {
 @Composable
 private fun PlayingMark() {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(XdmIcons.PlayArrow, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
         Text("Playing", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }

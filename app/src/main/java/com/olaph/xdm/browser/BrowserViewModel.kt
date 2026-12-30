@@ -42,6 +42,8 @@ import com.olaph.xdm.adblock.PopupMode
 import com.olaph.xdm.adblock.RequestAction
 import com.olaph.xdm.adblock.filters.PageContext
 import com.olaph.xdm.adblock.filters.RequestTypeInference
+import com.olaph.xdm.core.HlsRefreshMatch
+import com.olaph.xdm.core.HlsRefreshMatcher
 import com.olaph.xdm.core.LinkRefresh
 import com.olaph.xdm.core.PendingDownload
 import com.olaph.xdm.core.RefreshMatcher
@@ -52,6 +54,9 @@ import com.olaph.xdm.data.DownloadEntity
 import com.olaph.xdm.data.HistoryEntity
 import com.olaph.xdm.engine.DownloadHeaders
 import com.olaph.xdm.engine.FilenameUtils
+import com.olaph.xdm.engine.M3u8
+import com.olaph.xdm.engine.MasterPlaylist
+import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.ProbeResult
 import com.olaph.xdm.engine.UrlInput
 import com.olaph.xdm.engine.UrlUtils
@@ -139,6 +144,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private var refreshTabId = -1
     private var refreshMatcher: RefreshMatcher? = null
+    private var hlsRefreshMatcher: HlsRefreshMatcher? = null
 
     /** Gets the capture the user picked in refresh mode instead of the add sheet (set by the main screen). */
     var refreshHandler: ((downloadId: Long, capture: PendingDownload) -> Unit)? = null
@@ -146,16 +152,25 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     /** Gets the candidate that matched the waiting download's size exactly, with the probe that proved it. */
     var autoRefreshHandler: ((downloadId: Long, capture: PendingDownload, probe: ProbeResult) -> Unit)? = null
 
+    /** Gets the HLS stream that matched (or was picked for) a waiting HLS download in refresh mode. */
+    var hlsRefreshHandler: ((downloadId: Long, capture: PendingDownload) -> Unit)? = null
+
     /**
-     * Opens the page [download] came from in refresh mode: every file the page requests is checked in the background,
-     * and the first one of exactly the download's size becomes its new link.
+     * Opens the page [download] came from in refresh mode: every file (or HLS playlist) the page requests is checked in
+     * the background, and the first exact match becomes its new link.
      */
-    fun startRefresh(download: DownloadEntity) {
+    fun startRefresh(download: DownloadEntity, hlsSignature: String? = null) {
         val page = LinkRefresh.refreshPage(download) ?: return
         endRefresh()
-        val target = RefreshTarget(download.id, download.fileName, download.totalBytes)
+        val target = RefreshTarget(download.id, download.fileName, download.totalBytes, isHls = download.isHls, hlsSignature = hlsSignature)
         refreshTarget = target
-        refreshMatcher = RefreshMatcher(target) { url, headers -> probeGate.withPermit { container.manager.probe(url, headers) } }
+        refreshMatcher = if (download.isHls) null else RefreshMatcher(target) { url, headers ->
+            probeGate.withPermit { container.manager.probe(url, headers) }
+        }
+        hlsRefreshMatcher = if (download.isHls) HlsRefreshMatcher(target) { url, headers ->
+            val ua = headers["User-Agent"] ?: settings.userAgent
+            probeGate.withPermit { mediaProbe.fetchPlaylistText(url, ua, headers) }
+        } else null
         refreshTabId = newTab(page).id
         mainHandler.postDelayed({ if (refreshTarget === target) refreshSlow = true }, REFRESH_PATIENCE_MS)
     }
@@ -166,6 +181,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         refreshTarget?.close()
         refreshTarget = null
         refreshMatcher = null
+        hlsRefreshMatcher = null
         refreshSlow = false
         tabs.forEach { it.webView?.settings?.mediaPlaybackRequiresUserGesture = true }
     }
@@ -175,6 +191,14 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val target = refreshTarget
         if (target == null) {
             downloadHandler?.invoke(capture)
+        } else if (target.isHls) {
+            if (capture.kind != DownloadKind.HLS) {
+                toast("Pick a stream from the video button: this download is an HLS stream")
+            } else {
+                endRefresh()
+                tabs.firstOrNull { it.id == refreshTabId }?.let { closeTab(it.id) }
+                hlsRefreshHandler?.invoke(target.downloadId, capture)
+            }
         } else if (capture.kind != DownloadKind.HTTP) {
             toast("Pick a plain file link: streams can't be refreshed")
         } else {
@@ -217,12 +241,54 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun checkRefreshCandidate(tab: BrowserTab, candidate: MediaCandidate) {
-        if (refreshTarget == null || candidate.epoch != tab.media.epoch) return
+        val target = refreshTarget ?: return
+        if (candidate.epoch != tab.media.epoch) return
+        if (target.isHls) {
+            if (candidate.kind != MediaClassifier.Kind.HLS && candidate.kind != MediaClassifier.Kind.UNKNOWN_MEDIA) return
+            val matcher = hlsRefreshMatcher ?: return
+            val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+            val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true)
+            viewModelScope.launch(Dispatchers.IO) {
+                val matched = matcher.checkUrl(candidate.url, headers) ?: return@launch
+                mainHandler.post { onHlsRefreshMatched(target, tab, matched, candidate.referer ?: tab.url, ua) }
+            }
+            return
+        }
         if (candidate.kind != MediaClassifier.Kind.VIDEO_FILE && candidate.kind != MediaClassifier.Kind.AUDIO_FILE &&
             candidate.kind != MediaClassifier.Kind.UNKNOWN_MEDIA
         ) return
         val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
         checkRefreshCandidate(tab, candidate.url, DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true))
+    }
+
+    private fun checkInlineHlsRefresh(tab: BrowserTab, text: String, baseUrl: String) {
+        val target = refreshTarget ?: return
+        if (!target.isHls || !target.canAutoMatch) return
+        val matcher = hlsRefreshMatcher ?: return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, baseUrl), ua, baseUrl, withOrigin = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            val matched = matcher.checkInline(text, baseUrl, headers) ?: return@launch
+            mainHandler.post { onHlsRefreshMatched(target, tab, matched, baseUrl, ua) }
+        }
+    }
+
+    private fun onHlsRefreshMatched(target: RefreshTarget, tab: BrowserTab, matched: HlsRefreshMatch, referer: String?, ua: String) {
+        if (refreshTarget !== target) return
+        val handler = hlsRefreshHandler
+        endRefresh()
+        if (handler == null) return
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, matched.url), ua, referer ?: tab.url, withOrigin = true)
+        val capture = PendingDownload(
+            url = matched.url,
+            headers = headers,
+            fileName = target.fileName,
+            pageUrl = tab.url,
+            kind = DownloadKind.HLS,
+            inlineManifest = matched.inlineManifest,
+        )
+        tabs.firstOrNull { it.id == refreshTabId }?.let { closeTab(it.id) }
+        handler(target.downloadId, capture)
     }
 
     /** Players that wait for a tap on play never ask for their video; start them (muted), a few times for late ones. */
@@ -248,22 +314,72 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private var nextId = 1
     private var visits = 0
+    private var tabsRestored = false
+    private var incognitoCleaned = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val incognitoHosts = mutableSetOf<String>() // only used when profiles are unavailable
     private val mediaProbe = MediaProbe(container.httpClient)
     private val probeGate = Semaphore(3)
 
-    private val documentStartSupported: Boolean =
+    // Lazy so opening XDM on the Downloads tab never triggers Chromium WebView provider initialization on cold start.
+    private val documentStartSupported: Boolean by lazy {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
+    }
 
-    private val profilesSupported: Boolean =
+    private val profilesSupported: Boolean by lazy {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
+    }
+
+    /** Links extracted by "Grab page links"; non-null opens the batch-grab sheet. */
+    var grabbedLinks by mutableStateOf<List<GrabbedLink>?>(null)
+        private set
+    var grabbingLinks by mutableStateOf(false)
+        private set
+
+    private val sessionBlockedCounter = java.util.concurrent.atomic.AtomicInteger()
+    var sessionBlocked by mutableIntStateOf(0)
+        private set
 
     init {
-        viewModelScope.launch { container.settings.flow.collect { settings = it } }
+        viewModelScope.launch {
+            container.settings.flow.collect { s ->
+                settings = s
+                if (!tabsRestored) {
+                    tabsRestored = true
+                    restoreSavedTabsIfFresh(s)
+                }
+            }
+        }
+        newTab()
+    }
+
+    private fun restoreSavedTabsIfFresh(s: AppSettings) {
+        if (!s.restoreTabs || s.savedTabUrls.isEmpty()) return
+        if (tabs.size != 1 || tabs[0].url != null || !tabs[0].showHome || tabs[0].webView != null) return
+        tabs.clear()
+        for (savedUrl in s.savedTabUrls) {
+            val tab = BrowserTab(nextId++, incognito = false)
+            tab.url = savedUrl
+            tab.restoreUrl = savedUrl
+            tab.showHome = false
+            tabs.add(tab)
+        }
+        currentId = tabs.last().id
+    }
+
+    private fun persistTabs() {
+        if (!settings.restoreTabs) return
+        val urls = tabs.filter { !it.incognito && !it.showHome && UrlUtils.isHttpUrl(it.url.orEmpty()) }
+            .mapNotNull { it.url }
+            .takeLast(20)
+        viewModelScope.launch { container.settings.setSavedTabUrls(urls) }
+    }
+
+    private fun ensureIncognitoCleaned() {
+        if (incognitoCleaned) return
+        incognitoCleaned = true
         // A previous process may have died with incognito tabs open; their profile must not outlive them.
         if (profilesSupported) runCatching { ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE) }
-        newTab()
     }
 
     // ---- tabs ----
@@ -301,6 +417,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             currentId = tabs.firstOrNull { it.id == tab.openerId }?.id ?: tabs[(index - 1).coerceAtLeast(0)].id
         }
         if (tab.incognito && tabs.none { it.incognito }) clearIncognitoData()
+        if (!tab.incognito) persistTabs()
     }
 
     fun closeAllTabs() {
@@ -322,17 +439,81 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun navigate(tab: BrowserTab, url: String) {
+        container.ensureFilterListsLoaded()
         tab.showHome = false
         tab.url = url
         tab.title = ""
         webViewFor(tab).loadUrl(url)
+        if (!tab.incognito) persistTabs()
     }
 
     fun goBack() { current?.webView?.takeIf { it.canGoBack() }?.goBack() }
     fun goForward() { current?.webView?.takeIf { it.canGoForward() }?.goForward() }
     fun reload() { current?.webView?.reload() }
     fun stop() { current?.webView?.stopLoading() }
-    fun goHome() { current?.showHome = true }
+    fun goHome() {
+        current?.showHome = true
+        persistTabs()
+    }
+
+    /** Extracts downloadable links, images and media tags from [tab]'s active page into the grabber sheet. */
+    fun grabPageLinks(tab: BrowserTab) {
+        val wv = tab.webView
+        if (wv == null || tab.showHome) {
+            toast("Open a web page first")
+            return
+        }
+        grabbingLinks = true
+        val pageCtx = contextFor(tab)
+        wv.evaluateJavascript(PageLinkGrabber.SCRIPT) { raw ->
+            viewModelScope.launch(Dispatchers.Default) {
+                val links = PageLinkGrabber.parse(raw) { url ->
+                    adBlocker.shouldBlockRequest(url, com.olaph.xdm.adblock.filters.RequestType.OTHER, pageCtx)
+                }
+                mainHandler.post {
+                    grabbingLinks = false
+                    if (links.isEmpty()) toast("No downloadable links found on this page")
+                    else grabbedLinks = links
+                }
+            }
+        }
+    }
+
+    fun dismissGrabbedLinks() {
+        grabbedLinks = null
+    }
+
+    /** Queues every picked link from the page link grabber, forwarding the tab's cookies, UA and Referer. */
+    fun downloadGrabbedLinks(tab: BrowserTab, selected: List<GrabbedLink>, startNow: Boolean, isPrivate: Boolean) {
+        if (selected.isEmpty()) return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val pageUrl = tab.url
+        val connections = settings.connections
+        val privateAllowed = isPrivate && vaultReady.value
+        val itemsWithHeaders = selected.map { link ->
+            val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, link.url), ua, pageUrl, withOrigin = true)
+            link to headers
+        }
+        grabbedLinks = null
+        container.scope.launch {
+            var added = 0
+            for ((link, headers) in itemsWithHeaders) {
+                val kind = if (MediaClassifier.isHlsUrl(link.url)) DownloadKind.HLS else DownloadKind.HTTP
+                container.manager.add(
+                    url = link.url,
+                    fileName = link.fileName,
+                    connections = connections,
+                    startNow = startNow,
+                    headers = headers,
+                    kind = kind,
+                    isPrivate = privateAllowed,
+                    sourcePage = pageUrl,
+                )
+                added++
+            }
+            mainHandler.post { toast("Added $added download${if (added == 1) "" else "s"}") }
+        }
+    }
 
     /**
      * System back: closes overlays, then walks the WebView history, then closes a page-opened tab.
@@ -512,6 +693,42 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         publishMedia(tab, pulse = false)
     }
 
+    /** An in-memory `#EXTM3U` playlist captured from `URL.createObjectURL(blob)` in any frame of [tab]. */
+    private fun onManifestCaptured(tab: BrowserTab, text: String, baseUrl: String) {
+        if (isYoutube(tab)) return
+        val pageCtx = contextFor(tab)
+        if (adBlocker.shouldBlockMediaUrl(baseUrl, pageCtx)) return
+        val candidate = tab.media.offerInline(baseUrl, text, referer = baseUrl) ?: return
+        mainHandler.post { launchInlineProbe(tab, candidate, text, pageCtx) }
+    }
+
+    private fun launchInlineProbe(tab: BrowserTab, candidate: MediaCandidate, text: String, pageCtx: PageContext) {
+        if (candidate.epoch != tab.media.epoch) return
+        val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
+        val headers = DownloadHeaders.fromBrowser(cookiesFor(tab, candidate.url), ua, candidate.referer ?: tab.url, withOrigin = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Reject inline playlists whose segments/variants are served from a blocked ad host.
+                val firstTarget = runCatching {
+                    when (val p = M3u8.parse(text, candidate.url)) {
+                        is MediaPlaylist -> p.segments.firstOrNull()?.uri
+                        is MasterPlaylist -> p.variants.firstOrNull()?.uri
+                    }
+                }.getOrNull()
+                if (firstTarget != null && adBlocker.shouldBlockMediaUrl(firstTarget, pageCtx)) return@launch
+                mainHandler.post { checkInlineHlsRefresh(tab, text, candidate.url) }
+                val analysis = probeGate.withPermit { mediaProbe.analyzeHlsText(text, candidate.url, ua, headers, inline = true) }
+                if (analysis is MediaAnalysis.Found && tab.media.add(candidate, analysis)) {
+                    publishMedia(tab, pulse = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                tab.media.release(candidate)
+            }
+        }
+    }
+
     private fun launchProbe(tab: BrowserTab, candidate: MediaCandidate, openSheetWhenFound: Boolean) {
         if (candidate.epoch != tab.media.epoch) return
         val ua = tab.webView?.settings?.userAgentString ?: settings.userAgent
@@ -593,6 +810,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 kind = if (option.hls) DownloadKind.HLS else DownloadKind.HTTP,
                 lengthEstimated = option.sizeEstimated,
                 isPrivate = mediaSavePrivate,
+                inlineManifest = option.inlineManifest,
             ),
         )
         tab.mediaSheetOpen = false
@@ -625,7 +843,9 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     val appContext: Context get() = getApplication()
 
     fun webViewFor(tab: BrowserTab): WebView {
+        container.ensureFilterListsLoaded()
         tab.webView?.let { return it }
+        ensureIncognitoCleaned()
         val wv = createWebView(tab)
         tab.webView = wv
         tab.restoreUrl?.let { tab.restoreUrl = null; wv.loadUrl(it) }
@@ -684,6 +904,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                     tab.touchedVideo = url.ifEmpty { null }
                     tab.touchedAt = SystemClock.uptimeMillis()
                 },
+                manifestSink = { text, baseUrl -> onManifestCaptured(tab, text, baseUrl) },
             ),
             MediaScript.BRIDGE_NAME,
         )
@@ -708,6 +929,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private enum class Blocked { REQUEST, POPUP, REDIRECT }
 
     private fun countBlocked(tab: BrowserTab, kind: Blocked = Blocked.REQUEST) {
+        sessionBlockedCounter.incrementAndGet()
         when (kind) {
             Blocked.REQUEST -> tab.blockedRequestCounter.incrementAndGet()
             Blocked.POPUP -> tab.blockedPopupCounter.incrementAndGet()
@@ -724,6 +946,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         tab.blockedRequests = tab.blockedRequestCounter.get()
         tab.blockedPopups = tab.blockedPopupCounter.get()
         tab.blockedRedirects = tab.blockedRedirectCounter.get()
+        sessionBlocked = sessionBlockedCounter.get()
     }
 
     private fun resetBlocked(tab: BrowserTab) {
@@ -1023,6 +1246,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             if (tab.title.isBlank()) tab.title = view.title.orEmpty()
             syncNav(view)
             recordVisit(tab)
+            if (!tab.incognito) persistTabs()
             if (!isYoutube(tab)) view.evaluateJavascript(MediaScript.SOURCE, null) // idempotent; covers WebViews without document-start scripts
             view.evaluateJavascript(AdScript.SOURCE, null) // idempotent as well; late-created slots are still hidden by the style
             tryPlayback(tab, view)

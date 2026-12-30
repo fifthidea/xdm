@@ -21,6 +21,7 @@ import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
 import androidx.media3.muxer.MuxerException
+import androidx.media3.muxer.SeekableMuxerOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,7 +31,6 @@ import java.io.BufferedInputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 
@@ -323,7 +323,7 @@ class TsMp4Remuxer : Remuxer {
             // audio that runs more than a second ahead of the picture is cut instead of showing a blank start.
             val earliest = firstRaw.values.min()
             timeline.begin(video?.let { maxOf(earliest, firstRaw.getValue(it) - VIDEO_LEAD_MAX_US) } ?: earliest)
-            muxer = Mp4Muxer.Builder(FileOutputStream(output))
+            muxer = Mp4Muxer.Builder(SeekableMuxerOutput.of(output.path))
                 .setSampleBatchingEnabled(true)
                 .setSampleCopyingEnabled(false)
                 .build()

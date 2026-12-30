@@ -5,9 +5,21 @@ import com.olaph.xdm.engine.MasterPlaylist
 import com.olaph.xdm.engine.MediaPlaylist
 import java.util.Locale
 
+/** Byte-size measurement for one probed HLS media playlist (from `#EXT-X-BYTERANGE` or sampled segment lengths). */
+data class HlsSizeMeasurement(
+    val playlistUrl: String,
+    val totalBytes: Long,
+    val exact: Boolean = false,
+    /** Measured average bitrate in bits/sec; used to display real bitrate and calibrate sibling variants. */
+    val measuredBitrateBps: Long = 0,
+)
+
 /** Turns parsed HLS playlists into the choices shown to the user. Pure, so it is unit tested. */
 object HlsOptions {
     const val LIVE = "Live stream — not supported"
+    private const val MIN_CALIBRATION_DECLARED_BPS = 50_000L
+    private const val MIN_CALIBRATION_RATIO = 0.15
+    private const val MAX_CALIBRATION_RATIO = 10.0
 
     /** Why this media playlist cannot be downloaded, or null. */
     fun problem(media: MediaPlaylist?): String? = when {
@@ -24,14 +36,82 @@ object HlsOptions {
     }
 
     /**
+     * Up to 3 representative segment indices to probe, middle first (50%, then 20% and 80%).
+     * Starting in the middle avoids low-bitrate intros and lets callers bail after 1 request when a CDN refuses HEAD.
+     */
+    fun sampleIndices(segmentCount: Int): List<Int> = when {
+        segmentCount <= 0 -> emptyList()
+        segmentCount == 1 -> listOf(0)
+        segmentCount == 2 -> listOf(0, 1)
+        segmentCount == 3 -> listOf(1, 0, 2)
+        else -> listOf(
+            segmentCount / 2,
+            (segmentCount * 0.20).toInt().coerceIn(0, segmentCount - 1),
+            (segmentCount * 0.80).toInt().coerceIn(0, segmentCount - 1),
+        ).distinct()
+    }
+
+    /** Exact size measurement when every segment in [media] carries `#EXT-X-BYTERANGE`, or null otherwise. */
+    fun byteRangeMeasurement(media: MediaPlaylist): HlsSizeMeasurement? {
+        val exact = media.exactByteRangeSize()
+        if (exact <= 0L) return null
+        val bps = if (media.duration > 0) (exact.toDouble() * 8.0 / media.duration).toLong() else 0L
+        return HlsSizeMeasurement(
+            playlistUrl = media.url,
+            totalBytes = exact,
+            exact = media.allMapsHaveByteRange(),
+            measuredBitrateBps = bps,
+        )
+    }
+
+    /** Extrapolates total stream size and bitrate from `(segmentIndex, contentLengthBytes)` samples. */
+    fun estimateFromSamples(media: MediaPlaylist, samples: List<Pair<Int, Long>>): HlsSizeMeasurement? {
+        val valid = samples.filter { (idx, bytes) -> idx in media.segments.indices && bytes > 0L }
+        if (valid.isEmpty()) return null
+        val sampleBytes = valid.sumOf { it.second }
+        val sampleDuration = valid.sumOf { media.segments[it.first].duration }
+        val totalDuration = media.duration
+        val totalBytes: Long
+        val bps: Long
+        if (totalDuration > 0 && sampleDuration > 0) {
+            totalBytes = (sampleBytes.toDouble() * totalDuration / sampleDuration).toLong()
+            bps = (sampleBytes.toDouble() * 8.0 / sampleDuration).toLong()
+        } else {
+            totalBytes = (sampleBytes.toDouble() * media.segments.size / valid.size).toLong()
+            bps = 0L
+        }
+        if (totalBytes <= 0L) return null
+        return HlsSizeMeasurement(media.url, totalBytes, exact = false, measuredBitrateBps = bps)
+    }
+
+    /**
      * One option per video variant (best first, variants with audio before "video only" ones at equal
      * quality), then the audio-only renditions. [probed] is the media playlist of one variant: it supplies
-     * the duration (for the size estimate), live/encryption status and the container.
+     * the duration (for the size estimate), live/encryption status and the container. When [measurement] is
+     * available (from `#EXT-X-BYTERANGE` or sampled segment lengths), it overrides inaccurate server-declared
+     * `BANDWIDTH` tags and calibrates sibling variants proportionally.
      */
-    fun forMaster(master: MasterPlaylist, probed: MediaPlaylist?): List<MediaOption> {
+    fun forMaster(
+        master: MasterPlaylist,
+        probed: MediaPlaylist?,
+        measurement: HlsSizeMeasurement? = null,
+    ): List<MediaOption> {
         val duration = probed?.duration?.takeIf { it > 0 } ?: -1.0
         val problem = problem(probed)
         val ext = probed?.outputExtension ?: "ts"
+        val effective = measurement ?: probed?.let(::byteRangeMeasurement)
+        val probedVariant = effective?.let { m -> master.variants.firstOrNull { it.uri == m.playlistUrl } }
+        val calibrationRatio = if (
+            effective != null &&
+            probedVariant != null &&
+            effective.measuredBitrateBps > 0 &&
+            probedVariant.estimateBandwidth >= MIN_CALIBRATION_DECLARED_BPS
+        ) {
+            (effective.measuredBitrateBps.toDouble() / probedVariant.estimateBandwidth.toDouble())
+                .takeIf { it in MIN_CALIBRATION_RATIO..MAX_CALIBRATION_RATIO }
+        } else {
+            null
+        }
         val out = ArrayList<MediaOption>()
 
         val order = compareByDescending<HlsVariant> { it.height }
@@ -42,18 +122,46 @@ object HlsOptions {
             if (!seen.add(v.uri)) continue
             val audioOnly = master.isAudioOnly(v)
             val videoOnly = !audioOnly && !master.hasMuxedAudio(v)
-            val bw = v.estimateBandwidth
-            val size = if (duration > 0 && bw > 0) (bw * duration / 8).toLong() else -1L
+            val declaredBw = v.estimateBandwidth
+            val displayBw: Long
+            val size: Long
+            val estimated: Boolean
+            when {
+                effective != null && v.uri == effective.playlistUrl && effective.totalBytes > 0 -> {
+                    size = effective.totalBytes
+                    estimated = !effective.exact
+                    displayBw = effective.measuredBitrateBps.takeIf { it > 0 } ?: declaredBw
+                }
+                calibrationRatio != null &&
+                    probedVariant != null &&
+                    declaredBw > 0 &&
+                    duration > 0 &&
+                    (v.height == probedVariant.height || declaredBw != probedVariant.estimateBandwidth) -> {
+                    displayBw = (declaredBw * calibrationRatio).toLong()
+                    size = (displayBw * duration / 8).toLong()
+                    estimated = true
+                }
+                duration > 0 && declaredBw > 0 -> {
+                    displayBw = declaredBw
+                    size = (declaredBw * duration / 8).toLong()
+                    estimated = true
+                }
+                else -> {
+                    displayBw = declaredBw
+                    size = -1L
+                    estimated = false
+                }
+            }
             out += MediaOption(
                 url = v.uri,
                 label = if (audioOnly) "Audio" else qualityLabel(v),
                 detail = listOfNotNull(
-                    bitrate(bw),
+                    bitrate(displayBw),
                     codecName(v.codecs),
                     if (videoOnly) "video only" else null,
                 ).joinToString(" · ").ifEmpty { null },
                 sizeBytes = size,
-                sizeEstimated = size > 0,
+                sizeEstimated = estimated,
                 durationSec = duration,
                 extension = ext,
                 hls = true,
@@ -83,19 +191,24 @@ object HlsOptions {
     }
 
     /** A bare media playlist: a single stream of unknown quality. Null for subtitle playlists. */
-    fun forMedia(media: MediaPlaylist): MediaOption? {
+    fun forMedia(media: MediaPlaylist, measurement: HlsSizeMeasurement? = null): MediaOption? {
         if (isSubtitles(media)) return null
         val problem = problem(media)
         val duration = media.duration
+        val effective = measurement ?: byteRangeMeasurement(media)
         val details = listOfNotNull(
+            effective?.measuredBitrateBps?.takeIf { it > 0 }?.let(::bitrate),
             if (duration > 0) duration(duration) else null,
             "${media.segments.size} segments",
             if (media.segments.any { it.key?.isAes128 == true }) "AES-128" else null,
         )
+        val size = effective?.totalBytes?.takeIf { it > 0 } ?: -1L
         return MediaOption(
             url = media.url,
             label = "Stream",
             detail = details.joinToString(" · "),
+            sizeBytes = size,
+            sizeEstimated = size > 0 && effective?.exact != true,
             durationSec = if (duration > 0) duration else -1.0,
             extension = media.outputExtension,
             hls = true,

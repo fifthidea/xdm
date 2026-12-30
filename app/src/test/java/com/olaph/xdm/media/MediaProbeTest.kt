@@ -269,4 +269,107 @@ class MediaProbeTest {
             cdn.shutdown()
         }
     }
+
+    // ---- inline (blob-captured) HLS ----
+
+    @Test fun inlineHlsMediaPlaylistCarriesItsManifestWithoutNetworkCalls() = runBlocking {
+        val body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nhttps://cdn.example.com/seg0.ts?v=abc\n#EXTINF:6.0,\nhttps://cdn.example.com/seg1.ts?v=def\n#EXT-X-ENDLIST\n"
+        val f = probe.analyzeHlsText(body, "https://site.example.com/embed/42", "ua", emptyMap(), inline = true).found()
+        assertEquals(MediaKind.HLS, f.kind)
+        assertEquals("HLS", f.typeLabel)
+        val o = f.options.single()
+        assertTrue(o.supported)
+        assertTrue(o.hls)
+        assertEquals("ts", o.extension)
+        assertEquals("https://site.example.com/embed/42", o.url)
+        assertEquals(body, o.inlineManifest)
+        assertTrue(f.childUrls.isEmpty())
+        assertTrue("inline media playlist needs no HTTP requests", seen.isEmpty())
+    }
+
+    @Test fun inlineHlsRejectsNonHttpUrisAndNonManifests() = runBlocking {
+        val localFile = "#EXTM3U\n#EXTINF:6,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(localFile, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        val badKey = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"content://secret/key\"\n#EXTINF:6,\nhttps://cdn.example.com/s.ts\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(badKey, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        val subs = "#EXTM3U\n#EXTINF:60,\nhttps://cdn.example.com/en.vtt\n#EXT-X-ENDLIST\n"
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText(subs, "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+        assertEquals(MediaAnalysis.Rejected, probe.analyzeHlsText("not a playlist", "https://site.example.com/embed/1", "ua", emptyMap(), inline = true))
+    }
+
+    @Test fun inlineHlsMasterPlaylistResolvesVariantsOverHttp() = runBlocking {
+        routes["/hls/720.m3u8"] = { playlist("#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST") }
+        val f = probe.analyzeHlsText(master, url("/hls/embed"), "ua", emptyMap(), inline = true).found()
+        assertEquals(listOf("720p", "360p"), f.options.map { it.label })
+        assertTrue(f.options.all { it.inlineManifest == null })
+        assertEquals(listOf(url("/hls/720.m3u8"), url("/hls/360.m3u8")), f.options.map { it.url })
+    }
+
+    @Test fun hlsMasterMeasuresRealSegmentSizeWhenServerUnderreportsBandwidth() = runBlocking {
+        // Master declares 2 Mbps (~25 MB for 100s), but real segments are 6 Mbps (~75 MB).
+        val lyingMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+            1080.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+            720.m3u8
+        """.trimIndent()
+        val media1080 = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:10\n")
+            for (i in 0 until 10) append("#EXTINF:10.0,\nseg$i.ts\n")
+            append("#EXT-X-ENDLIST\n")
+        }
+        routes["/lying/master.m3u8"] = { playlist(lyingMaster) }
+        routes["/lying/1080.m3u8"] = { playlist(media1080) }
+        // Each 10s segment is 7.5 MB = 6 Mbps.
+        for (i in 0 until 10) fileRoute("/lying/seg$i.ts", "video/mp2t", 7_500_000L)
+
+        val f = analyze("/lying/master.m3u8", Kind.HLS).found()
+        val p1080 = f.options.first { it.label == "1080p" }
+        val p720 = f.options.first { it.label == "720p" }
+        assertEquals(75_000_000L, p1080.sizeBytes)
+        assertTrue(p1080.sizeEstimated)
+        assertTrue(p1080.detail!!.contains("6.0 Mbps"))
+        // Sibling 720p scales proportionally (3x -> 3 Mbps -> 37.5 MB).
+        assertEquals(37_500_000L, p720.sizeBytes)
+        // Only 3 sample segments were probed, not all 10.
+        assertEquals(3, seen.count { it.path!!.startsWith("/lying/seg") })
+    }
+
+    @Test fun hlsSegmentSamplingFallsBackToRangeWhenHeadRefused() = runBlocking {
+        val media = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:5\n")
+            for (i in 0 until 5) append("#EXTINF:5.0,\nchunk$i.ts\n")
+            append("#EXT-X-ENDLIST\n")
+        }
+        routes["/nohead/index.m3u8"] = { playlist(media) }
+        for (i in 0 until 5) fileRoute("/nohead/chunk$i.ts", "video/mp2t", 2_000_000L, allowHead = false)
+
+        val f = analyze("/nohead/index.m3u8", Kind.HLS).found()
+        val o = f.options.single()
+        assertEquals(10_000_000L, o.sizeBytes)
+        assertTrue(o.sizeEstimated)
+        // Only the first sample tried HEAD (got 405), subsequent samples went straight to Range.
+        assertEquals(1, seen.count { it.method == "HEAD" && it.path!!.startsWith("/nohead/chunk") })
+        assertEquals(3, seen.count { it.method == "GET" && it.getHeader("Range") == "bytes=0-0" && it.path!!.startsWith("/nohead/chunk") })
+    }
+
+    @Test fun hlsByteRangePlaylistNeedsZeroSegmentProbes() = runBlocking {
+        val media = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:400000@0
+            all.ts
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:600000@400000
+            all.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        routes["/br/index.m3u8"] = { playlist(media) }
+        val o = analyze("/br/index.m3u8", Kind.HLS).found().options.single()
+        assertEquals(1_000_000L, o.sizeBytes)
+        assertFalse(o.sizeEstimated)
+        assertEquals("only the playlist itself was fetched", 1, seen.size)
+    }
 }

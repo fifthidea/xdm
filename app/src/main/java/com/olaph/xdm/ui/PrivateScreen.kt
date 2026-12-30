@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,25 +31,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Password
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -183,7 +168,7 @@ private fun PinField(value: String, onChange: (String) -> Unit, label: String, i
 private fun SimpleTopBar(title: String, onBack: () -> Unit) {
     TopAppBar(
         title = { Text(title) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        navigationIcon = { IconButton(onClick = onBack) { Icon(XdmIcons.ArrowBack, "Back") } },
     )
 }
 
@@ -291,7 +276,7 @@ private fun LockScreen(vm: PrivateViewModel, snackbar: SnackbarHostState, onBack
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(Icons.Filled.Lock, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+            Icon(XdmIcons.Lock, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
             Text("Enter your PIN", style = MaterialTheme.typography.titleLarge)
             PinField(pin, { pin = it; hint = null }, "PIN", isError = hint != null)
             when {
@@ -306,7 +291,7 @@ private fun LockScreen(vm: PrivateViewModel, snackbar: SnackbarHostState, onBack
             }
             if (canUseBiometric) {
                 OutlinedButton(onClick = ::biometric, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.Fingerprint, null)
+                    Icon(XdmIcons.Fingerprint, null)
                     Spacer(Modifier.width(8.dp))
                     Text("Use fingerprint or face")
                 }
@@ -377,32 +362,32 @@ private fun VaultContent(vm: PrivateViewModel, snackbar: SnackbarHostState, onBa
             if (selecting) {
                 TopAppBar(
                     title = { Text("${selected.size} selected") },
-                    navigationIcon = { IconButton(onClick = vm::clearSelection) { Icon(Icons.Filled.Close, "Clear selection") } },
+                    navigationIcon = { IconButton(onClick = vm::clearSelection) { Icon(XdmIcons.Close, "Clear selection") } },
                     actions = {
-                        IconButton(onClick = { vm.selectAll(items.map { it.entity.id }) }) { Icon(Icons.Filled.SelectAll, "Select all") }
+                        IconButton(onClick = { vm.selectAll(items.map { it.entity.id }) }) { Icon(XdmIcons.SelectAll, "Select all") }
                         IconButton(onClick = { pending = PendingAction.Delete(items.map { it.entity }.filter { it.id in selected }) }) {
-                            Icon(Icons.Filled.Delete, "Delete")
+                            Icon(XdmIcons.Delete, "Delete")
                         }
                     },
                 )
             } else {
                 TopAppBar(
                     title = { Text("Private folder") },
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(XdmIcons.ArrowBack, "Back") } },
                     actions = {
-                        IconButton(onClick = { vm.lockNow(); onBack() }) { Icon(Icons.Filled.Lock, "Lock now") }
+                        IconButton(onClick = { vm.lockNow(); onBack() }) { Icon(XdmIcons.Lock, "Lock now") }
                         Box {
-                            IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                            IconButton(onClick = { overflow = true }) { Icon(XdmIcons.MoreVert, "More") }
                             DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
                                 DropdownMenuItem(
                                     text = { Text("Change PIN") },
-                                    leadingIcon = { Icon(Icons.Filled.Password, null) },
+                                    leadingIcon = { Icon(XdmIcons.Password, null) },
                                     onClick = { overflow = false; pending = PendingAction.ChangePin },
                                 )
                                 if (activity != null && Biometrics.available(context)) {
                                     DropdownMenuItem(
                                         text = { Text("Unlock with fingerprint or face") },
-                                        leadingIcon = { Icon(Icons.Filled.Fingerprint, null) },
+                                        leadingIcon = { Icon(XdmIcons.Fingerprint, null) },
                                         trailingIcon = { Switch(checked = biometricEnabled, onCheckedChange = null) },
                                         onClick = {
                                             overflow = false
@@ -417,7 +402,7 @@ private fun VaultContent(vm: PrivateViewModel, snackbar: SnackbarHostState, onBa
                                 }
                                 DropdownMenuItem(
                                     text = { Text("Delete all (${items.size})") },
-                                    leadingIcon = { Icon(Icons.Filled.DeleteSweep, null) },
+                                    leadingIcon = { Icon(XdmIcons.DeleteSweep, null) },
                                     enabled = items.isNotEmpty(),
                                     onClick = { overflow = false; pending = PendingAction.Delete(items.map { it.entity }) },
                                 )
@@ -537,7 +522,11 @@ private fun ActiveRow(item: DownloadItem, vm: PrivateViewModel, selecting: Boole
             onClick = { if (selecting) vm.toggleSelected(d.id) },
             onLongClick = { if (!selecting) vm.toggleSelected(d.id) },
         ),
-        colors = if (checked) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) Checkbox(checked = checked, onCheckedChange = { vm.toggleSelected(d.id) })
@@ -546,14 +535,14 @@ private fun ActiveRow(item: DownloadItem, vm: PrivateViewModel, selecting: Boole
                 Spacer(Modifier.height(6.dp))
                 val fraction = item.fraction
                 when {
-                    fraction != null -> LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                    d.status == DownloadStatus.RUNNING -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    fraction != null -> SmoothProgressBar(progress = fraction, modifier = Modifier.fillMaxWidth().height(5.dp))
+                    d.status == DownloadStatus.RUNNING -> LinearProgressIndicator(Modifier.fillMaxWidth().height(5.dp))
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(sizeLine(item), style = MaterialTheme.typography.bodySmall)
+                Text(sizeLine(item), style = MaterialTheme.typography.bodySmall.tabular())
                 Text(
                     statusLine(item, QueueStatus(null, null)),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
                     color = if (d.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -561,23 +550,23 @@ private fun ActiveRow(item: DownloadItem, vm: PrivateViewModel, selecting: Boole
             }
             if (!selecting) {
                 when (d.status) {
-                    DownloadStatus.RUNNING, DownloadStatus.QUEUED -> IconButton(onClick = { vm.pause(d.id) }) { Icon(Icons.Filled.Pause, "Pause") }
-                    DownloadStatus.PAUSED -> IconButton(onClick = { vm.resume(d.id) }) { Icon(Icons.Filled.PlayArrow, "Resume") }
-                    else -> IconButton(onClick = { vm.resume(d.id) }) { Icon(Icons.Filled.Refresh, "Retry") }
+                    DownloadStatus.RUNNING, DownloadStatus.QUEUED -> IconButton(onClick = { vm.pause(d.id) }) { Icon(XdmIcons.Pause, "Pause") }
+                    DownloadStatus.PAUSED -> IconButton(onClick = { vm.resume(d.id) }) { Icon(XdmIcons.PlayArrow, "Resume") }
+                    else -> IconButton(onClick = { vm.resume(d.id) }) { Icon(XdmIcons.Refresh, "Retry") }
                 }
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                    IconButton(onClick = { menu = true }) { Icon(XdmIcons.MoreVert, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         if (d.status != DownloadStatus.FAILED && d.status != DownloadStatus.CANCELLED) {
                             DropdownMenuItem(
                                 text = { Text("Cancel") },
-                                leadingIcon = { Icon(Icons.Filled.Close, null) },
+                                leadingIcon = { Icon(XdmIcons.Close, null) },
                                 onClick = { menu = false; vm.cancel(d.id) },
                             )
                         }
                         DropdownMenuItem(
                             text = { Text("Delete") },
-                            leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                            leadingIcon = { Icon(XdmIcons.Delete, null) },
                             onClick = { menu = false; onDelete() },
                         )
                     }
@@ -602,7 +591,11 @@ private fun FileRow(
     val duration = if (MediaFiles.isMedia(d)) mediaDuration(d) else -1
     Card(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        colors = if (checked) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) Checkbox(checked = checked, onCheckedChange = { onClick() })
@@ -615,37 +608,37 @@ private fun FileRow(
                 Text(
                     listOfNotNull(Formatters.bytes(d.totalBytes), duration.takeIf { it > 0 }?.let { MediaFiles.formatTime(it) })
                         .joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (!selecting) {
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                    IconButton(onClick = { menu = true }) { Icon(XdmIcons.MoreVert, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
                             text = { Text("Open with…") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                            leadingIcon = { Icon(XdmIcons.OpenInNew, null) },
                             onClick = { menu = false; onOpen() },
                         )
                         DropdownMenuItem(
                             text = { Text("Move out") },
-                            leadingIcon = { Icon(Icons.Filled.LockOpen, null) },
+                            leadingIcon = { Icon(XdmIcons.LockOpen, null) },
                             onClick = { menu = false; onAction(PendingAction.MoveOut(d)) },
                         )
                         DropdownMenuItem(
                             text = { Text("Rename") },
-                            leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                            leadingIcon = { Icon(XdmIcons.Edit, null) },
                             onClick = { menu = false; onAction(PendingAction.Rename(d)) },
                         )
                         DropdownMenuItem(
                             text = { Text("Share") },
-                            leadingIcon = { Icon(Icons.Filled.Share, null) },
+                            leadingIcon = { Icon(XdmIcons.Share, null) },
                             onClick = { menu = false; onAction(PendingAction.Share(d)) },
                         )
                         DropdownMenuItem(
                             text = { Text("Delete") },
-                            leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                            leadingIcon = { Icon(XdmIcons.Delete, null) },
                             onClick = { menu = false; onAction(PendingAction.Delete(listOf(d))) },
                         )
                     }

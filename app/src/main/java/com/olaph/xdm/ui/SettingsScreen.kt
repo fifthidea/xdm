@@ -2,7 +2,9 @@ package com.olaph.xdm.ui
 
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,14 +17,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,11 +42,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +75,7 @@ fun SettingsScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(XdmIcons.ArrowBack, "Back") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -84,237 +87,226 @@ fun SettingsScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                 .imePadding()
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SliderSetting(
-                title = "Default connections per download",
-                value = settings.connections,
-                range = 1..16,
-                onCommit = vm::setConnections,
-            )
-            SliderSetting(
-                title = "Max parallel downloads",
-                value = settings.maxParallel,
-                range = 1..10,
-                onCommit = vm::setMaxParallel,
-            )
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setWifiOnly(!settings.wifiOnly) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Wi-Fi only", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Wait while connected to a metered network (mobile data, hotspot)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.wifiOnly, onCheckedChange = vm::setWifiOnly)
+            SettingsCard("Downloads") {
+                SliderSetting(
+                    title = "Default connections per download",
+                    value = settings.connections,
+                    range = 1..16,
+                    onCommit = vm::setConnections,
+                )
+                SliderSetting(
+                    title = "Max parallel downloads",
+                    value = settings.maxParallel,
+                    range = 1..10,
+                    onCommit = vm::setMaxParallel,
+                )
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                SettingsToggleRow(
+                    title = "Wi-Fi only",
+                    description = "Wait while connected to a metered network (mobile data, hotspot)",
+                    checked = settings.wifiOnly,
+                    onChange = vm::setWifiOnly,
+                )
+                SettingsToggleRow(
+                    title = "Resume downloads after restart",
+                    description = if (Build.VERSION.SDK_INT >= RestartResume.BOOT_FGS_RESTRICTED_SDK) {
+                        "After a reboot, a notification offers to resume interrupted downloads. After an app update they continue by themselves."
+                    } else {
+                        "Interrupted downloads continue by themselves after a reboot or an app update"
+                    },
+                    checked = settings.resumeAfterRestart,
+                    onChange = vm::setResumeAfterRestart,
+                )
+                SettingsToggleRow(
+                    title = "Convert HLS to MP4",
+                    description = "Turn finished HLS videos (MPEG-TS) into a normal .mp4 without re-encoding",
+                    checked = settings.convertHlsToMp4,
+                    onChange = vm::setConvertHlsToMp4,
+                )
+                SettingsToggleRow(
+                    title = "Refresh expired links automatically",
+                    description = "When a download fails with HTTP 403 or 410, XDM loads its page in the background and resumes with a matching file or HLS stream.",
+                    checked = settings.autoRefreshLinks,
+                    onChange = vm::setAutoRefreshLinks,
+                )
             }
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setResumeAfterRestart(!settings.resumeAfterRestart) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Resume downloads after restart", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        if (Build.VERSION.SDK_INT >= RestartResume.BOOT_FGS_RESTRICTED_SDK) {
-                            "After a reboot, a notification offers to resume interrupted downloads (Android doesn't let them start on their own). After an app update they continue by themselves."
-                        } else {
-                            "Interrupted downloads continue by themselves after a reboot or an app update"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.resumeAfterRestart, onCheckedChange = vm::setResumeAfterRestart)
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            SaveLocationSettings(vm, settings)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SettingsCard { SaveLocationSettings(vm, settings) }
+            SettingsCard { ScheduleSettings(vm, settings) }
+            SettingsCard { SpeedLimitSettings(vm, settings) }
+            SettingsCard { BackgroundSettings() }
 
-            ScheduleSettings(vm, settings)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            SpeedLimitSettings(vm, settings)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            BackgroundSettings()
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            Text("Private folder", style = MaterialTheme.typography.titleMedium)
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setSavePrivateByDefault(!settings.savePrivateByDefault) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Save new downloads to private folder", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Ticks \"Save to private folder\" in the add sheets by default. Needs a PIN (lock icon in Downloads).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.savePrivateByDefault, onCheckedChange = vm::setSavePrivateByDefault)
-            }
-            Text("Lock the private folder", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
-            Text(
-                "When XDM goes to the background. Turning the screen off always locks it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            AutoLockDelay.entries.forEach { delay ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { vm.setAutoLockDelay(delay) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = settings.autoLockDelay == delay, onClick = { vm.setAutoLockDelay(delay) })
-                    Text(delay.label)
+            SettingsCard("Private folder") {
+                SettingsToggleRow(
+                    title = "Save new downloads to private folder",
+                    description = "Ticks \"Save to private folder\" in the add sheets by default. Needs a PIN (lock icon in Downloads).",
+                    checked = settings.savePrivateByDefault,
+                    onChange = vm::setSavePrivateByDefault,
+                )
+                Text("Lock the private folder", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+                Text(
+                    "When XDM goes to the background. Turning the screen off always locks it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AutoLockDelay.entries.forEach { delay ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.setAutoLockDelay(delay) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = settings.autoLockDelay == delay, onClick = { vm.setAutoLockDelay(delay) })
+                        Text(delay.label)
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            Text("Theme", style = MaterialTheme.typography.titleSmall)
-            ThemeMode.entries.forEach { mode ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { vm.setTheme(mode) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = settings.theme == mode, onClick = { vm.setTheme(mode) })
-                    Text(
-                        when (mode) {
-                            ThemeMode.SYSTEM -> "System default"
-                            ThemeMode.LIGHT -> "Light"
-                            ThemeMode.DARK -> "Dark"
-                        },
+            SettingsCard("Appearance") {
+                ThemeMode.entries.forEach { mode ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.setTheme(mode) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = settings.theme == mode, onClick = { vm.setTheme(mode) })
+                        Text(
+                            when (mode) {
+                                ThemeMode.SYSTEM -> "System default"
+                                ThemeMode.LIGHT -> "Light"
+                                ThemeMode.DARK -> "Dark"
+                                ThemeMode.AMOLED -> "AMOLED pure black"
+                            },
+                        )
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    SettingsToggleRow(
+                        title = "Dynamic color (Material You)",
+                        description = "Adapt accent colors to your wallpaper; turn off for XDM's curated ocean-blue palette",
+                        checked = settings.useDynamicColor,
+                        onChange = vm::setUseDynamicColor,
                     )
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            Text("Browser search engine", style = MaterialTheme.typography.titleSmall)
-            SearchEngine.entries.forEach { engine ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { vm.setSearchEngine(engine) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = settings.searchEngine == engine, onClick = { vm.setSearchEngine(engine) })
-                    Text(engine.label)
+            SettingsCard("Built-in browser") {
+                Text("Search engine", style = MaterialTheme.typography.titleSmall)
+                SearchEngine.entries.forEach { engine ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.setSearchEngine(engine) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = settings.searchEngine == engine, onClick = { vm.setSearchEngine(engine) })
+                        Text(engine.label)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                SettingsToggleRow(
+                    title = "Intercept all browser downloads",
+                    description = "Send downloads started in the built-in browser to XDM instead of the system downloader",
+                    checked = settings.interceptDownloads,
+                    onChange = vm::setInterceptDownloads,
+                )
+                SettingsToggleRow(
+                    title = "Restore tabs on restart",
+                    description = "Reopen non-incognito browser tabs after XDM is closed and launched again",
+                    checked = settings.restoreTabs,
+                    onChange = vm::setRestoreTabs,
+                )
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                UserAgentSetting(settings.userAgent, onSave = vm::setUserAgent)
+            }
+
+            SettingsCard("YouTube") {
+                Text("Default quality", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "\"Ask every time\" shows the format list for each link; any other choice adds the download straight away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                YoutubeQuality.entries.forEach { q ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.setYoutubeQuality(q) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = settings.youtubeQuality == q, onClick = { vm.setYoutubeQuality(q) })
+                        Text(q.label)
+                    }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setInterceptDownloads(!settings.interceptDownloads) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Intercept all browser downloads", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Send downloads started in the built-in browser to XDM instead of the system downloader",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.interceptDownloads, onCheckedChange = vm::setInterceptDownloads)
-            }
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setConvertHlsToMp4(!settings.convertHlsToMp4) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Convert HLS to MP4", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Turn finished HLS videos (MPEG-TS) into a normal .mp4 that plays in any gallery or player. " +
-                            "No re-encoding; needs free space about the size of the video.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.convertHlsToMp4, onCheckedChange = vm::setConvertHlsToMp4)
-            }
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setAutoRefreshLinks(!settings.autoRefreshLinks) }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Refresh expired links automatically", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "When a download fails with HTTP 403 or 410, XDM opens its page in the background and takes over a file of exactly " +
-                            "the same size. Not for private downloads, HLS or YouTube.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = settings.autoRefreshLinks, onCheckedChange = vm::setAutoRefreshLinks)
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            Text("Default YouTube quality", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "\"Ask every time\" shows the format list for each YouTube link; any other choice adds the download " +
-                    "straight away (the closest lower resolution if a video doesn't have it).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            YoutubeQuality.entries.forEach { q ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { vm.setYoutubeQuality(q) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = settings.youtubeQuality == q, onClick = { vm.setYoutubeQuality(q) })
-                    Text(q.label)
-                }
+            SettingsCard { AdBlockSettings(vm, settings) }
+
+            SettingsCard("Diagnostics & about") {
+                CrashReportSettings(vm)
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                var licensesOpen by remember { mutableStateOf(false) }
+                Text(
+                    "About & licenses",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.fillMaxWidth().clickable { licensesOpen = true }.padding(vertical = 8.dp),
+                )
+                if (licensesOpen) LicensesDialog(vm) { licensesOpen = false }
+                Text(
+                    "XDM ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            AdBlockSettings(vm, settings)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            UserAgentSetting(settings.userAgent, onSave = vm::setUserAgent)
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-            CrashReportSettings(vm)
-            Spacer(Modifier.height(16.dp))
-            var licensesOpen by remember { mutableStateOf(false) }
-            Text(
-                "About & licenses",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.fillMaxWidth().clickable { licensesOpen = true }.padding(vertical = 8.dp),
-            )
-            if (licensesOpen) LicensesDialog(vm) { licensesOpen = false }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "XDM ${BuildConfig.VERSION_NAME}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
+private fun SettingsCard(title: String? = null, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            if (title != null) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(8.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
 private fun AdBlockSettings(vm: MainViewModel, settings: AppSettings) {
+    LaunchedEffect(Unit) { vm.container.ensureFilterListsLoaded() }
     val info by vm.filterListsInfo.collectAsStateWithLifecycle()
     val update by vm.filterListsUpdate.collectAsStateWithLifecycle()
 
-    Text("Ad blocker", style = MaterialTheme.typography.titleMedium)
-    Row(
-        Modifier.fillMaxWidth().clickable { vm.setBlockAds(!settings.blockAds) }.padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Block ads", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "In the built-in browser: blocks ad and tracker requests with filter lists (EasyList, AdGuard) and hides ad elements",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = settings.blockAds, onCheckedChange = vm::setBlockAds)
-    }
+    Text("Ad blocker", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    Spacer(Modifier.height(4.dp))
+    SettingsToggleRow(
+        title = "Block ads",
+        description = "In the built-in browser: blocks ad and tracker requests with filter lists (EasyList, AdGuard) and hides ad elements",
+        checked = settings.blockAds,
+        onChange = vm::setBlockAds,
+    )
 
     Text("Block pop-ups", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
     Text(
@@ -343,7 +335,7 @@ private fun AdBlockSettings(vm: MainViewModel, settings: AppSettings) {
                 !info.loaded -> "Not loaded"
                 else -> "%,d rules active · loaded in %.1f s%s".format(info.totalRules, info.loadMillis / 1000.0, if (info.fromCache) " (cached)" else "")
             },
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.tabular(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -364,7 +356,7 @@ private fun AdBlockSettings(vm: MainViewModel, settings: AppSettings) {
                         date == null -> "%,d rules".format(list.ruleCount)
                         else -> "%,d rules · %s %s".format(list.ruleCount, if (list.bundled) "snapshot of" else "updated", date)
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -405,7 +397,7 @@ private fun AdBlockSettings(vm: MainViewModel, settings: AppSettings) {
     sites.forEach { site ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(site, Modifier.weight(1f).padding(start = 8.dp))
-            IconButton(onClick = { vm.removeAllowedSite(site) }) { Icon(Icons.Filled.Close, "Remove $site") }
+            IconButton(onClick = { vm.removeAllowedSite(site) }) { Icon(XdmIcons.Close, "Remove $site") }
         }
     }
 }
@@ -418,7 +410,7 @@ private fun CrashReportSettings(vm: MainViewModel) {
     var sending by remember { mutableStateOf(false) }
 
     if (!vm.crashReportsAvailable) {
-        Column(Modifier.padding(vertical = 8.dp)) {
+        Column(Modifier.padding(vertical = 6.dp)) {
             Text("Send crash reports", style = MaterialTheme.typography.titleSmall)
             Text(
                 "Crash reports are not set up in this build.",
@@ -429,21 +421,12 @@ private fun CrashReportSettings(vm: MainViewModel) {
         return
     }
 
-    Row(
-        Modifier.fillMaxWidth().clickable { vm.setCrashReportsEnabled(!enabled) }.padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Send crash reports", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "If the app crashes, send the error details to the developer on the next start. " +
-                    "No links, page titles, file names or browsing history are included.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = enabled, onCheckedChange = vm::setCrashReportsEnabled)
-    }
+    SettingsToggleRow(
+        title = "Send crash reports",
+        description = "If the app crashes, send the error details to the developer on the next start. No links, page titles, file names or browsing history are included.",
+        checked = enabled,
+        onChange = vm::setCrashReportsEnabled,
+    )
     TextButton(
         onClick = {
             sending = true
@@ -498,8 +481,8 @@ private fun SliderSetting(title: String, value: Int, range: IntRange, onCommit: 
     // Keep the thumb responsive while dragging; only write to DataStore when released.
     var dragging by remember { mutableFloatStateOf(Float.NaN) }
     val shown = if (dragging.isNaN()) value else dragging.toInt()
-    Column(Modifier.padding(vertical = 8.dp)) {
-        Text("$title: $shown", style = MaterialTheme.typography.titleSmall)
+    Column(Modifier.padding(vertical = 6.dp)) {
+        Text("$title: $shown", style = MaterialTheme.typography.titleSmall.tabular())
         Slider(
             value = shown.toFloat(),
             onValueChange = { dragging = it },

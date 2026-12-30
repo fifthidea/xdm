@@ -55,7 +55,7 @@ class ShareReceiverActivity : ComponentActivity() {
             val vaultReady by container.vaultLock.pinSet.collectAsState(initial = false)
             var link by remember { mutableStateOf(youtube) }
             settings?.let { s ->
-                XdmTheme(s.theme) {
+                XdmTheme(s.theme, useDynamicColor = s.useDynamicColor) {
                     val current = link
                     if (current != null) {
                         YoutubeSheet(

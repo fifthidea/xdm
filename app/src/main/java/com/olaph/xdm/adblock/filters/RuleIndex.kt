@@ -173,7 +173,7 @@ class RequestContext(
     psl: PublicSuffixList,
     tokenBuffer: IntArray = IntArray(MAX_TOKENS),
 ) {
-    val lower: String = url.lowercase()
+    val lower: String = fastLowercase(url)
     val hostStart: Int
     val hostEnd: Int
     val host: String?
@@ -201,7 +201,15 @@ class RequestContext(
         }
         hostStart = if (hs >= 0) hs else 0
         hostEnd = if (hs >= 0) he else 0
-        host = if (hs >= 0 && he > hs) lower.substring(hs, he).trimEnd('.').removePrefix("[").removeSuffix("]") else null
+        host = if (hs >= 0 && he > hs) {
+            var s = hs
+            var e = he
+            while (e > s && lower[e - 1] == '.') e--
+            if (s < e && lower[s] == '[' && lower[e - 1] == ']') { s++; e-- }
+            if (e > s) lower.substring(s, e) else null
+        } else {
+            null
+        }
         thirdParty = when {
             host == null || page.host == null -> false
             host == page.host -> false
@@ -212,5 +220,14 @@ class RequestContext(
 
     companion object {
         const val MAX_TOKENS = 256
+
+        /** Returns [s] unchanged without allocating when it contains no upper-case ASCII or non-ASCII characters. */
+        private fun fastLowercase(s: String): String {
+            for (i in 0 until s.length) {
+                val c = s[i]
+                if (c in 'A'..'Z' || c.code > 0x7F) return s.lowercase()
+            }
+            return s
+        }
     }
 }

@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
+import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -55,7 +56,12 @@ object EngineCodec {
         for (c in constraintList) for (a in arrayOf(c.include, c.exclude, c.includeEntities, c.excludeEntities)) a.forEach(::id)
         for (m in cosMaps) m.keys.forEach(::id)
 
-        val out = DataOutputStream(BufferedOutputStream(GZIPOutputStream(output, 1 shl 16), 1 shl 16))
+        val gz = object : GZIPOutputStream(output, 1 shl 16) {
+            init {
+                def.setLevel(Deflater.BEST_SPEED)
+            }
+        }
+        val out = DataOutputStream(BufferedOutputStream(gz, 1 shl 16))
         out.writeInt(MAGIC)
         out.writeInt(VERSION)
         out.writeUTF(fingerprint)

@@ -34,6 +34,8 @@ interface FileStore {
     fun open(location: String): InputStream
     /** Blocking; is the saved file still there? */
     fun exists(location: String): Boolean = runCatching { open(location).use { true } }.getOrDefault(false)
+    /** Blocking; renames a saved file in place, returning the updated [Saved] descriptor or null if unsupported/failed. */
+    fun rename(location: String, newName: String, currentDisplayPath: String? = null): Saved? = null
 }
 
 enum class DeleteStatus {
@@ -260,6 +262,40 @@ class FileSaver(
         } else {
             File(location).inputStream()
         }
+
+    override fun rename(location: String, newName: String, currentDisplayPath: String?): Saved? {
+        val clean = FilenameUtils.sanitize(newName.trim())
+        if (clean.isEmpty()) return null
+        return runCatching {
+            when {
+                isDocument(location) -> {
+                    val renamed = DocumentsContract.renameDocument(resolver, Uri.parse(location), clean) ?: return null
+                    val finalName = displayName(renamed) ?: clean
+                    val parentPrefix = currentDisplayPath?.takeIf { '/' in it }?.substringBeforeLast('/')?.let { "$it/" }.orEmpty()
+                    Saved(renamed.toString(), "$parentPrefix$finalName", finalName)
+                }
+                location.startsWith("content://") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                    val uri = Uri.parse(location)
+                    val values = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, clean) }
+                    if (resolver.update(uri, values, null, null) <= 0) return null
+                    val finalName = resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: clean
+                    val parentPrefix = currentDisplayPath?.takeIf { '/' in it }?.substringBeforeLast('/')?.let { "$it/" } ?: "$RELATIVE_PATH/"
+                    Saved(location, "$parentPrefix$finalName", finalName)
+                }
+                !location.startsWith("content://") -> {
+                    val src = File(location)
+                    val parent = src.parentFile ?: return null
+                    val unique = FilenameUtils.uniqueName(clean) { File(parent, it).exists() && !File(parent, it).equals(src) }
+                    val dst = File(parent, unique)
+                    if (!src.renameTo(dst)) return null
+                    val parentPrefix = currentDisplayPath?.takeIf { '/' in it }?.substringBeforeLast('/')?.let { "$it/" } ?: "$RELATIVE_PATH/"
+                    Saved(dst.absolutePath, "$parentPrefix$unique", unique)
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
 
     override fun delete(location: String): DeleteStatus = try {
         when {

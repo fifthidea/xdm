@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -444,7 +442,7 @@ private fun OptionRow(option: YtOption, enabled: Boolean, onPick: (YtOption) -> 
                 Text(option.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Icon(Icons.Filled.Download, null, tint = MaterialTheme.colorScheme.primary)
+        Icon(XdmIcons.Download, null, tint = MaterialTheme.colorScheme.primary)
     }
 }
 

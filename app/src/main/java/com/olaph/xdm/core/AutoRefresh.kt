@@ -17,6 +17,15 @@ sealed interface RefreshOutcome {
     /** A file of exactly the download's size; [probe] is the server's answer for [url]. */
     class Found(val url: String, val headers: Map<String, String>, val pageUrl: String?, val probe: ProbeResult) : RefreshOutcome
 
+    /** An HLS stream whose segment-path signature matches the download's saved plan. */
+    class FoundHls(
+        val url: String,
+        val headers: Map<String, String>,
+        val pageUrl: String?,
+        val inlineManifest: String? = null,
+        val signature: String,
+    ) : RefreshOutcome
+
     data object NotFound : RefreshOutcome
 
     /** The page could not be opened at all in this state (no WebView): nothing was tried. */
@@ -32,8 +41,14 @@ fun interface LinkFinder {
 interface RefreshPort {
     suspend fun get(id: Long): DownloadEntity?
 
+    /** Saved HLS segment-path signature for [id], or null if not an HLS download / no plan yet. */
+    suspend fun hlsSignature(id: Long): String? = null
+
     /** Swaps in the new link and resumes; false = not applied (the file changed on the server, or the item can't take it). */
     suspend fun apply(id: Long, found: RefreshOutcome.Found): Boolean
+
+    /** Swaps in the new HLS playlist/headers and resumes from already-downloaded segments. */
+    suspend fun applyHls(id: Long, found: RefreshOutcome.FoundHls): Boolean = false
 }
 
 interface RefreshNotifier {
@@ -98,8 +113,8 @@ class AutoRefresh(
         return true
     }
 
-    /** Plain files with an expired link, a page to look at and a known size (the size is how a file is recognised). */
-    private fun eligible(d: DownloadEntity) = LinkRefresh.offerRefresh(d) && d.totalBytes > 0
+    /** Plain files with a known size, or HLS streams, that failed with an expired link and have a source page. */
+    private fun eligible(d: DownloadEntity) = LinkRefresh.offerRefresh(d) && (d.isHls || d.totalBytes > 0)
 
     private suspend fun runOne(id: Long) {
         try {
@@ -125,7 +140,12 @@ class AutoRefresh(
             notifier.failed(d)
             return
         }
-        val target = RefreshTarget(d.id, d.fileName, d.totalBytes)
+        val hlsSig = if (d.isHls) port.hlsSignature(id) else null
+        if (d.isHls && hlsSig.isNullOrBlank()) {
+            notifier.failed(d)
+            return
+        }
+        val target = RefreshTarget(d.id, d.fileName, d.totalBytes, isHls = d.isHls, hlsSignature = hlsSig)
         val outcome = try {
             withTimeoutOrNull(timeoutMs) { finder.find(page, target) } ?: RefreshOutcome.NotFound
         } finally {
@@ -136,8 +156,12 @@ class AutoRefresh(
             RefreshOutcome.NotFound -> notifier.couldNotRefresh(d)
             is RefreshOutcome.Found -> {
                 // The finder only reports exact sizes; the check is repeated here because a wrong size must never be applied.
-                val sameSize = outcome.probe.contentLength == d.totalBytes
+                val sameSize = !d.isHls && outcome.probe.contentLength == d.totalBytes
                 if (sameSize && port.apply(id, outcome)) notifier.refreshed(d) else notifier.couldNotRefresh(d)
+            }
+            is RefreshOutcome.FoundHls -> {
+                val samePlan = d.isHls && outcome.signature == hlsSig
+                if (samePlan && port.applyHls(id, outcome)) notifier.refreshed(d) else notifier.couldNotRefresh(d)
             }
         }
     }

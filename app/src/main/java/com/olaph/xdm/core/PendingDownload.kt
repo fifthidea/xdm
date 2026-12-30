@@ -20,4 +20,6 @@ data class PendingDownload(
     val lengthEstimated: Boolean = false,
     /** Chosen in the browser's video sheet; null = the add sheet uses the default from Settings. */
     val isPrivate: Boolean? = null,
+    /** Captured `#EXTM3U` text for streams whose playlist only lived in a page `blob:` URL. */
+    val inlineManifest: String? = null,
 )

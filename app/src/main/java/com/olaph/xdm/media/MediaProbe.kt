@@ -7,6 +7,7 @@ import com.olaph.xdm.engine.M3u8Exception
 import com.olaph.xdm.engine.MasterPlaylist
 import com.olaph.xdm.engine.MediaPlaylist
 import com.olaph.xdm.engine.MimeTypes
+import com.olaph.xdm.engine.UrlUtils
 import com.olaph.xdm.engine.buildRequest
 import com.olaph.xdm.engine.checkStatus
 import com.olaph.xdm.engine.executeAndUse
@@ -25,6 +26,11 @@ import java.util.concurrent.TimeUnit
 class MediaProbe(client: OkHttpClient) {
     private val http: OkHttpClient = client.withScopedCookies().newBuilder()
         .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    // Reuses http's connection pool with a short timeout so HLS segment size sampling never stalls detection.
+    private val segmentHttp: OkHttpClient = http.newBuilder()
+        .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
     suspend fun analyze(
@@ -106,34 +112,142 @@ class MediaProbe(client: OkHttpClient) {
 
     private suspend fun analyzeHls(url: String, ua: String, headers: Map<String, String>): MediaAnalysis {
         val text = fetchText(url, ua, headers) ?: return MediaAnalysis.Rejected
+        return analyzeHlsText(text, url, ua, headers, inline = false)
+    }
+
+    /**
+     * Parses an already-fetched (or in-memory `blob:`) HLS playlist. When [inline] is true, every resolved
+     * URI must be an http(s) URL (blocking `file://` or `blob:` references from untrusted frames), and a bare
+     * media playlist carries [MediaOption.inlineManifest] so the downloader does not need to re-fetch it.
+     */
+    suspend fun analyzeHlsText(
+        text: String,
+        baseUrl: String,
+        ua: String,
+        headers: Map<String, String>,
+        inline: Boolean = true,
+    ): MediaAnalysis {
         if (!text.trimStart(M3u8.BOM, ' ', '\n', '\r', '\t').startsWith("#EXTM3U")) return MediaAnalysis.Rejected
         val playlist = try {
-            M3u8.parse(text, url)
+            M3u8.parse(text, baseUrl)
         } catch (_: M3u8Exception) {
             return MediaAnalysis.Rejected
         }
         return when (playlist) {
             is MediaPlaylist -> {
-                val option = HlsOptions.forMedia(playlist) ?: return MediaAnalysis.Rejected
+                if (inline && !hasOnlyHttpUris(playlist)) return MediaAnalysis.Rejected
+                val measurement = if (inline) null else sampleHlsSize(playlist, ua, headers)
+                val option = HlsOptions.forMedia(playlist, measurement)?.let {
+                    if (inline) it.copy(inlineManifest = text) else it
+                } ?: return MediaAnalysis.Rejected
                 MediaAnalysis.Found(MediaKind.HLS, "HLS", listOf(option))
             }
             is MasterPlaylist -> {
                 if (playlist.variants.isEmpty()) return MediaAnalysis.Rejected
+                if (inline && !hasOnlyHttpUris(playlist)) return MediaAnalysis.Rejected
                 // One variant's media playlist gives duration, live/VOD and the container for the whole master.
                 val best = playlist.bestVariant()
                 val probed = best?.let {
                     try {
-                        fetchText(it.uri, ua, HeaderCodec.scopeToHost(headers, url, it.uri))?.let { t -> M3u8.parse(t, it.uri) as? MediaPlaylist }
+                        fetchText(it.uri, ua, HeaderCodec.scopeToHost(headers, baseUrl, it.uri))?.let { t -> M3u8.parse(t, it.uri) as? MediaPlaylist }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         null // sizes just stay unknown
                     }
                 }
-                MediaAnalysis.Found(MediaKind.HLS, "HLS", HlsOptions.forMaster(playlist, probed))
+                val measurement = probed?.let {
+                    sampleHlsSize(it, ua, HeaderCodec.scopeToHost(headers, baseUrl, it.url))
+                }
+                MediaAnalysis.Found(MediaKind.HLS, "HLS", HlsOptions.forMaster(playlist, probed, measurement))
             }
         }
     }
+
+    /**
+     * Measures a VOD playlist's real size: exact from `#EXT-X-BYTERANGE` when present, otherwise by probing up to
+     * 3 distributed segments (middle first) via `HEAD` (falling back to `Range: bytes=0-0` on 405/501 or missing
+     * `Content-Length`). Best-effort: any error or refused probe returns null so detection falls back to `BANDWIDTH`.
+     */
+    private suspend fun sampleHlsSize(
+        playlist: MediaPlaylist,
+        ua: String,
+        headers: Map<String, String>,
+    ): HlsSizeMeasurement? {
+        if (HlsOptions.problem(playlist) != null || HlsOptions.isSubtitles(playlist)) return null
+        HlsOptions.byteRangeMeasurement(playlist)?.let { return it }
+        val indices = HlsOptions.sampleIndices(playlist.segments.size)
+        if (indices.isEmpty()) return null
+
+        val samples = ArrayList<Pair<Int, Long>>(indices.size)
+        var preferRange = false
+        for (idx in indices) {
+            val seg = playlist.segments[idx]
+            val segHeaders = HeaderCodec.scopeToHost(headers, playlist.url, seg.uri)
+            val (len, usedRange) = probeSegmentLength(seg.uri, ua, segHeaders, preferRange)
+            if (usedRange) preferRange = true
+            if (len > 0L) {
+                samples += idx to len
+            } else if (samples.isEmpty()) {
+                // First sample (middle of the stream) couldn't provide a size: stop immediately to avoid hammering the CDN.
+                return null
+            }
+        }
+        return HlsOptions.estimateFromSamples(playlist, samples)
+    }
+
+    private suspend fun probeSegmentLength(
+        url: String,
+        ua: String,
+        headers: Map<String, String>,
+        preferRange: Boolean,
+    ): Pair<Long, Boolean> {
+        if (!preferRange) {
+            val headOutcome = try {
+                segmentHttp.newCall(buildRequest(url, ua, head = true, headers = headers)).executeAndUse { r ->
+                    val mime = r.header("Content-Type")?.let { MimeTypes.normalize(it) }.orEmpty()
+                    val len = r.header("Content-Length")?.toLongOrNull() ?: -1L
+                    when {
+                        r.isSuccessful && !mime.startsWith("text/html") && len > 0L -> len
+                        r.code == 405 || r.code == 501 || (r.isSuccessful && len <= 0L && !mime.startsWith("text/html")) -> -2L // try Range
+                        else -> -1L
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                -1L
+            }
+            if (headOutcome > 0L) return headOutcome to false
+            if (headOutcome != -2L) return -1L to false
+        }
+        val rangeLen = try {
+            segmentHttp.newCall(buildRequest(url, ua, range = "bytes=0-0", headers = headers)).executeAndUse { r ->
+                val mime = r.header("Content-Type")?.let { MimeTypes.normalize(it) }.orEmpty()
+                if (mime.startsWith("text/html")) return@executeAndUse -1L
+                when (r.code) {
+                    206 -> r.header("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
+                    200 -> r.header("Content-Length")?.toLongOrNull() ?: -1L
+                    else -> -1L
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            -1L
+        }
+        return rangeLen to true
+    }
+
+    private fun hasOnlyHttpUris(p: MediaPlaylist): Boolean = p.segments.all { s ->
+        UrlUtils.isHttpUrl(s.uri) &&
+            (s.key?.uri == null || UrlUtils.isHttpUrl(s.key.uri)) &&
+            (s.map == null || UrlUtils.isHttpUrl(s.map.uri))
+    }
+
+    private fun hasOnlyHttpUris(p: MasterPlaylist): Boolean =
+        p.variants.all { UrlUtils.isHttpUrl(it.uri) } &&
+            p.renditions.all { it.uri == null || UrlUtils.isHttpUrl(it.uri) }
 
     // ---- DASH ----
 
@@ -151,6 +265,10 @@ class MediaProbe(client: OkHttpClient) {
             listOf(MediaOption(url = url, label = "DASH", extension = "mp4", unsupportedReason = reason)),
         )
     }
+
+    /** Fetches a UTF-8 playlist body up to [MAX_TEXT_BYTES] using scoped cookies and browser headers. */
+    suspend fun fetchPlaylistText(url: String, ua: String, headers: Map<String, String>): String? =
+        fetchText(url, ua, headers)
 
     private suspend fun fetchText(url: String, ua: String, headers: Map<String, String>): String? =
         http.newCall(buildRequest(url, ua, headers = headers)).executeAndUse { r ->

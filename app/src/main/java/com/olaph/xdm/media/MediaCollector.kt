@@ -1,5 +1,7 @@
 package com.olaph.xdm.media
 
+import java.security.MessageDigest
+
 /** A URL that passed the cheap checks and still has to be verified over the network. */
 class MediaCandidate(
     val url: String,
@@ -64,6 +66,18 @@ class MediaCollector(private val maxCandidates: Int = MAX_CANDIDATES) {
         MediaCandidate(url, key, kind, referer, epoch)
     }
 
+    /**
+     * Looks at an in-memory HLS manifest (`blob:` URL) from [baseUrl]. De-duplicated by content hash so
+     * re-creating the same blob URL does not list the stream twice.
+     */
+    fun offerInline(baseUrl: String, manifestText: String, referer: String? = null): MediaCandidate? = synchronized(lock) {
+        manifestSeen = true
+        val key = "inline:" + sha256Prefix(manifestText)
+        if (key in seen || seen.size >= maxCandidates) return null
+        seen += key
+        MediaCandidate(baseUrl, key, MediaClassifier.Kind.HLS, referer ?: baseUrl, epoch)
+    }
+
     /** Stores a verified result. Returns true when the list changed (a new item appeared). */
     fun add(candidate: MediaCandidate, analysis: MediaAnalysis.Found): Boolean = synchronized(lock) {
         if (candidate.epoch != epoch) return false
@@ -113,6 +127,10 @@ class MediaCollector(private val maxCandidates: Int = MAX_CANDIDATES) {
     }
 
     private fun pageKey(url: String) = url.substringBefore('#')
+
+    private fun sha256Prefix(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .take(12).joinToString("") { "%02x".format(it) }
 
     companion object {
         const val MAX_CANDIDATES = 150

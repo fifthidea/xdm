@@ -78,7 +78,7 @@ fun SaveLocationSettings(vm: MainViewModel, settings: AppSettings) {
     val picker = rememberLauncherForActivityResult(PickFolder()) { uri -> if (uri != null) vm.chooseSaveFolder(uri) }
     LaunchedEffect(Unit) { vm.refreshSaveFolder() }
 
-    Text("Save location", style = MaterialTheme.typography.titleMedium)
+    Text("Save location", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Column(Modifier.padding(vertical = 8.dp)) {
         Text(folder?.label ?: "Download/XDM", style = MaterialTheme.typography.titleSmall)
         InfoText(
@@ -112,7 +112,7 @@ fun ScheduleSettings(vm: MainViewModel, settings: AppSettings) {
         onPauseOrDispose {}
     }
 
-    Text("Schedule", style = MaterialTheme.typography.titleMedium)
+    Text("Schedule", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     SwitchRow(
         "Download only in a daily window",
         "Outside it, queued downloads wait (shown as Scheduled) and running ones go back to the queue. \"Start now\" on a download ignores the schedule.",
@@ -163,7 +163,7 @@ fun SpeedLimitSettings(vm: MainViewModel, settings: AppSettings) {
     var megabytes by remember(limit) { mutableStateOf(shownMegabytes) }
     val parsed = SpeedLimitInput.parse(text, megabytes)
 
-    Text("Speed limit", style = MaterialTheme.typography.titleMedium)
+    Text("Speed limit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Column(Modifier.padding(top = 8.dp)) {
         Text(if (limit > 0) "Limited to ${Formatters.speed(limit)}" else "Off", style = MaterialTheme.typography.titleSmall)
         InfoText("Applies to all downloads together and takes effect at once, also for downloads that are running.")
@@ -198,7 +198,7 @@ fun BackgroundSettings() {
     }
     val xiaomi = remember { BatteryAdvice.isXiaomiFamily(Build.MANUFACTURER, Build.BRAND) }
 
-    Text("Background", style = MaterialTheme.typography.titleMedium)
+    Text("Background", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Column(Modifier.fillMaxWidth().clickable {
         if (BackgroundHelp.openBatterySettings(context) == BackgroundHelp.Opened.NOTHING) cantOpen(context)
     }.padding(vertical = 8.dp)) {
