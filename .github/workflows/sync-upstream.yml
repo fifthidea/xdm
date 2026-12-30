@@ -1,0 +1,120 @@
+name: Sync Upstream Release
+
+on:
+  # Check twice per hour, away from the busiest minute of the hour.
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check upstream tags, merge, create release, and start APK build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/itsolaph/xdm.git
+          git fetch origin main
+          git fetch upstream --tags
+          git checkout -B main origin/main
+
+          # Only consider stable tags such as v0.9.0 (not ci-success or beta tags).
+          UPSTREAM_TAG="$(
+            git ls-remote --tags --refs upstream 'v*' |
+            awk '{sub("refs/tags/", "", $2); print $2}' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+            sort -V |
+            tail -n 1 || true
+          )"
+
+          if [[ -z "$UPSTREAM_TAG" ]]; then
+            echo "No stable version tags found in upstream."
+            exit 0
+          fi
+
+          UPSTREAM_VERSION="${UPSTREAM_TAG#v}"
+
+          # Find the newest semver GitHub Release in this fork.
+          LOCAL_RELEASE_TAG="$(
+            gh release list --limit 100 --json tagName --jq '.[].tagName' |
+            awk '
+              {
+                version = $0
+                sub(/^v/, "", version)
+                if (version ~ /^[0-9]+\.[0-9]+\.[0-9]+$/) {
+                  print version "\t" $0
+                }
+              }
+            ' |
+            sort -V -k1,1 |
+            tail -n 1 |
+            cut -f 2- || true
+          )"
+          LOCAL_VERSION="${LOCAL_RELEASE_TAG#v}"
+
+          echo "Latest upstream tag: ${UPSTREAM_TAG} (${UPSTREAM_VERSION})"
+          echo "Latest fork release: ${LOCAL_RELEASE_TAG:-none} (${LOCAL_VERSION:-none})"
+
+          if [[ -n "$LOCAL_VERSION" ]]; then
+            NEWEST_VERSION="$(printf '%s\n%s\n' "$LOCAL_VERSION" "$UPSTREAM_VERSION" | sort -V | tail -n 1)"
+
+            # The fork is already at this version or ahead of upstream.
+            if [[ "$NEWEST_VERSION" == "$LOCAL_VERSION" ]]; then
+              if [[ "$LOCAL_VERSION" == "$UPSTREAM_VERSION" ]]; then
+                # Repair a release if its APK upload failed previously.
+                if gh release view "$LOCAL_RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq 'app-debug.apk'; then
+                  echo "This version already has its APK. Nothing to do."
+                else
+                  echo "Release exists but app-debug.apk is missing; dispatching the build again."
+                  gh workflow run build-apk.yml --ref main --field tag="$LOCAL_RELEASE_TAG"
+                fi
+              else
+                echo "The fork release is newer than the latest upstream tag. Nothing to do."
+              fi
+              exit 0
+            fi
+          fi
+
+          # Keep the fork's existing custom commits. A merge conflict stops the
+          # workflow safely instead of overwriting local changes.
+          if git ls-remote --exit-code origin "refs/tags/$UPSTREAM_VERSION" >/dev/null 2>&1; then
+            echo "Tag $UPSTREAM_VERSION already exists in the fork without a matching Release."
+            echo "Refusing to move or overwrite an existing tag automatically."
+            exit 1
+          fi
+
+          echo "Merging upstream release $UPSTREAM_TAG into fork main..."
+          git merge --no-edit "refs/tags/$UPSTREAM_TAG"
+          git push origin HEAD:main
+
+          # Use the same no-v prefix convention as the existing 0.9.1 fork release.
+          gh release create "$UPSTREAM_VERSION" \
+            --target main \
+            --title "XDM $UPSTREAM_VERSION" \
+            --generate-notes
+
+          # GITHUB_TOKEN-created releases do not trigger release workflows;
+          # workflow_dispatch is explicitly allowed, so start the APK build now.
+          gh workflow run build-apk.yml \
+            --ref main \
+            --field tag="$UPSTREAM_VERSION"
